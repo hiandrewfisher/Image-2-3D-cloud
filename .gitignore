@@ -1,0 +1,4 @@
+*.zip
+*.vdb
+__pycache__/
+ui_*.png
