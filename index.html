@@ -21,7 +21,7 @@ progress{width:100%;height:10px;accent-color:var(--acc);margin-top:14px}#status{
 <section><h2><span class="n">1</span>Load a photo</h2><p class="sub">Any cloud photo works: a cutout with transparency, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.</p>
 <label id="drop"><input id="file" type="file" accept="image/*"><span><b>Drop a cloud photo here</b><br>or click to choose a file</span></label>
 <div class="row" style="margin-top:12px"><label class="f">Background in the photo<select id="bg"><option value="auto">Detect automatically</option><option value="alpha">Transparent</option><option value="blue">Sky</option><option value="black">Black</option><option value="white">White</option></select></label><label class="f">Detail<select id="quality"><option value="64">Quick preview</option><option value="96" selected>Balanced</option><option value="128">High detail</option></select></label></div></section>
-<section><h2><span class="n">2</span>Fit the cloud</h2><p class="sub">Builds rounded billows in 3D, then refines shape and lighting with real cloud physics (sunlight through the atmosphere, multiple scattering in droplets, skylight, ground bounce) until a render matches your photo.</p>
+<section><h2><span class="n">2</span>Fit the cloud</h2><p class="sub">Builds rounded billows in 3D, then refines shape and lighting with real cloud physics (sunlight through the atmosphere, multiple scattering in droplets, skylight, ground bounce) until a render matches your photo. Equal-scale surface detail is checked across all six directions, including the underside.</p>
 <div class="row"><button class="primary" id="fit" disabled>Fit cloud</button><button id="stop" disabled>Stop</button><button id="refine" disabled>Refine continuously</button></div>
 <progress id="progress" max="20" value="0"></progress><div id="status" role="status">Load a photo to begin.</div><p id="highscore"></p>
 <div class="panels"><div><label>Your photo</label><canvas id="target" width="256" height="256"></canvas></div><div><label>Physical render</label><canvas id="result" width="256" height="256"></canvas></div><div><label>Difference (brighter = further off)</label><canvas id="error" width="256" height="256"></canvas></div></div>
@@ -635,7 +635,7 @@ async function Popt(e,steps,tick,valid){
  }return e
 }
 
-const PCACHE='physical-prefix-v4-2026-12-18';let PresidentFit=null;
+const PCACHE='physical-360-detail-v5-2026-12-18';let PresidentFit=null;
 async function PcacheKey(pixels,n,options,version=PCACHE){
  if(!globalThis.crypto?.subtle)return null;
  let blobs=[new TextEncoder().encode(JSON.stringify([version,n,PTRANS,options.coarseSteps,options.fineSteps,options.shellSteps,options.lanes])),pixels,PFULL.get(n)||pixels];
@@ -658,7 +658,6 @@ async function Pfit(pixels,n,rounds,refine,options={}){
  if(!refine){
   key=await PcacheKey(pixels,n,options);
   let hit=key&&PresidentFit?.key===key?PresidentFit.value:await Promise.race([Pcache(key),new Promise(r=>setTimeout(()=>r(null),1500))]);
-  if(!hit&&key&&typeof indexedDB!=='undefined'){let legacy=await PcacheKey(pixels,n,options,'physical-prefix-v3-2026-12-18');hit=await Promise.race([Pcache(legacy),new Promise(r=>setTimeout(()=>r(null),1500))]);if(hit?.best?.physModel)void Pcache(key,hit)}
   if(!valid())return;
   if(hit?.best?.physModel){fitDisplayN=n;
    if(best!==hit.best)PdropRender();best=hit.best;history=hit.history;N=best.physModel.n;Ptarget=n===N?pixels:options.fine?.find(q=>q.n===N)?.pixels||resamplePixels(pixels,n,N);
@@ -695,7 +694,7 @@ async function Pfit(pixels,n,rounds,refine,options={}){
  }finally{Pactive=false;Pclose();PfieldKey='';PfieldValue=PgeomOwner=PgeomLight=null;
  if((completed&&valid()||stopped&&refine)&&best?.physModel){
   if(key&&!cacheHit){PresidentFit={key,value:{best,history}};void Pcache(key,PresidentFit.value)}
-  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,epoch:best.refinement?.epoch||0}})
+  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,epoch:best.refinement?.epoch||0,detailAudit:best.refinement?.detailAudit}})
  }else if(stopped)postMessage({type:'stopped'})
 }
 }
@@ -1282,14 +1281,103 @@ function PphysSend(c,label){
 // Volume-preserving trilinear upsampling: no re-thresholding, no added detail.
 // Multiscale 3D shell perturbation inspired by the reference's fBm, micro-grain
 // and sparse sparkle. It changes condensate, not a projected color or lightmap.
-function PmicroSurface(d,epoch){
- let n=N,nn=n*n,o=d.slice(),k=epoch*1777,s=Math.max(1.6,n/64),a=[.025,.045,.06][epoch%3];
- for(let z=1;z<n-1;z++)for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){
-  let i=z*nn+y*n+x,v=d[i];if(v<.02||v>.98)continue;
-  let low=Math.min(d[i-1],d[i+1],d[i-n],d[i+n],d[i-nn],d[i+nn]),high=Math.max(d[i-1],d[i+1],d[i-n],d[i+n],d[i-nn],d[i+nn]);if(high-low<.10||low>.8)continue;
-  let b=.62*noise(x,y,z,s*2,k)+.30*noise(x,y,z,s,k+1)+.15*noise(x,y,z,Math.max(.8,s*.46),k+2),spark=.10*Math.pow(Math.max(0,noise(x,y,z,.83,k+3)),10);
-  o[i]=clamp(v+a*(b+spark)*Math.min(1,(high-low)*2.5))
+// Six independent surface atlases (left, right, top, bottom, rear, front).
+// Distances are interpolated at a material-relative density interface. Measure
+// bounded local curvature at two spatial bands, excluding silhouettes/occlusion
+// jumps: a steep silhouette or one large lobe must not count as microstructure.
+const PdetailNames=['left','right','top','bottom','rear','front'];
+function PdetailAudit(d,n,qref=1){
+ let nn=n*n,level=.35*qref,maps=Array.from({length:6},()=>new Float32Array(nn).fill(-1));
+ for(let z=0,i=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++,i++){
+  if(d[i]<level)continue;
+  let a=y*n+z,b=z*n+x,c=y*n+x;
+  if(maps[0][a]<0)maps[0][a]=x;maps[1][a]=x;
+  if(maps[2][b]<0)maps[2][b]=y;maps[3][b]=y;
+  if(maps[4][c]<0)maps[4][c]=z;maps[5][c]=z;
+ }
+ for(let k=0;k<6;k++){let h=maps[k],axis=k>>1,stride=[1,n,nn][axis],sign=k%2?1:-1;
+  for(let v=0;v<n;v++)for(let u=0;u<n;u++){let p=v*n+u,x=h[p];if(x<0||x+sign<0||x+sign>=n)continue;
+   let i=axis===0?u*nn+v*n+x:axis===1?v*nn+x*n+u:x*nn+v*n+u;
+   let a=d[i],b=d[i+sign*stride];if(a>b)h[p]=x+sign*clamp((a-level)/(a-b))
+  }
+ }
+ let tiles=6,tn=tiles*tiles,scores=maps.map(h=>{
+  let sums=new Float64Array(tn),weights=new Float64Array(tn),counts=new Uint32Array(tn),detail=new Uint32Array(tn);
+  for(let r of [1,2])for(let y=r;y<n-r;y++)for(let x=r;x<n-r;x++){
+   let p=y*n+x,v=h[p];if(v<0)continue;
+   let a=h[p-r],b=h[p+r],c=h[p-r*n],e=h[p+r*n];if(Math.min(a,b,c,e)<0||Math.max(Math.abs(a-v),Math.abs(b-v),Math.abs(c-v),Math.abs(e-v))>4*r)continue;
+   let t=Math.min(1.6*r,Math.sqrt(((a+b-2*v)**2+(c+e-2*v)**2)/8))/r,w=r===1?1:.65,j=(y*tiles/n|0)*tiles+(x*tiles/n|0);
+   sums[j]+=w*t*t;weights[j]+=w;counts[j]++;if(t>.25)detail[j]++;
+  }
+  let sum=a=>a.reduce((t,v)=>t+v,0),ct=sum(counts),regions=Array.from(counts,(ct,i)=>({rms:Math.sqrt(sums[i]/Math.max(1,weights[i])),coverage:detail[i]/Math.max(1,ct),samples:ct}));
+  return {rms:Math.sqrt(sum(sums)/Math.max(1,sum(weights))),coverage:sum(detail)/Math.max(1,ct),samples:ct,regions}
+ });
+ let front=scores[5],target=Math.max(.31,front.rms*.94),
+     enough=Math.max(12,Math.floor((n/tiles)**2*.12)),lower=(a,k)=>{let v=a.filter(t=>t.samples>=enough).map(t=>t[k]).sort((a,b)=>a-b);return v[Math.floor(v.length*.25)]||0},
+     localTarget=Math.max(.26,lower(front.regions,'rms')*.9),coverageTarget=Math.max(.26,lower(front.regions,'coverage')*.88),
+     need=v=>Math.max(0,localTarget-v.rms)**2+.18*Math.max(0,coverageTarget-v.coverage)**2,
+     regionNeeds=scores.map(v=>v.regions.map(r=>r.samples>=enough?need(r):0));
+ let faceDef=scores.slice(0,5).map((v,i)=>Math.max(0,target-v.rms)**2+regionNeeds[i].reduce((s,t)=>s+t,0)/Math.max(1,v.regions.filter(r=>r.samples>=enough).length));
+ let deficit=faceDef.reduce((a,b)=>a+b,0)/5+.15*Math.max(...faceDef);
+ return {maps,scores,target,localTarget,coverageTarget,tiles,enough,regionNeeds,deficit}
+}
+function PdetailSummary(a){return {target:a.target,localTarget:a.localTarget,coverageTarget:a.coverageTarget,deficit:a.deficit,faces:Object.fromEntries(PdetailNames.map((k,i)=>{let {regions,...v}=a.scores[i],valid=regions.filter(r=>r.samples>=a.enough),weak=valid.filter(r=>r.rms<a.localTarget||r.coverage<a.coverageTarget);return [k,{...v,regions:valid.length,weakRegions:weak.length}]}))}}
+
+// A bounded normal displacement of the *same 3D density* on every exposed
+// surface. Rounded octave fields are independent of camera and sun. The
+// already measured front interface is protected by a soft occlusion fade;
+// under-detailed directions use stronger relief, not a new image texture.
+// No base exclusion; empty/solid voxels in the narrow band may become shell.
+function PmicroSurface(c,a,amplitude,epoch,localOnly=false){
+ let n=N,nn=n*n,d=c.d,o=d.slice(),q=c.qref||1,scale=Math.max(.85,n/128),k=31721+epoch*1777,
+     r=Math.max(2,Math.ceil(2.6*scale)),front=a.maps[5],w=a.scores.map(v=>clamp((a.target-v.rms)/Math.max(.15,a.target),0,1)),
+     s1=3.7*scale,s2=1.85*scale,s3=Math.max(1.1,.9*scale),nt=a.tiles;
+ const local=(face,x,y)=>{let X=clamp((x+.5)*nt/n-.5,0,nt-1.001),Y=clamp((y+.5)*nt/n-.5,0,nt-1.001),u=X|0,v=Y|0,i=v*nt+u,fx=X-u,fy=Y-v,b=a.regionNeeds[face];return clamp(2.5*Math.sqrt((b[i]*(1-fx)+b[i+1]*fx)*(1-fy)+(b[i+nt]*(1-fx)+b[i+nt+1]*fx)*fy))};
+ for(let z=r;z<n-r;z++)for(let y=r;y<n-r;y++)for(let x=r;x<n-r;x++){
+  let p=y*n+x,i=z*nn+p,v=d[i],fz=front[p];if(fz<0)continue;
+  let shield=smooth((fz-z-.6*scale)/(3.6*scale));if(shield<.001)continue;
+  let a0=d[i-r],a1=d[i+r],b0=d[i-r*n],b1=d[i+r*n],c0=d[i-r*nn],c1=d[i+r*nn],
+      low=Math.min(v,a0,a1,b0,b1,c0,c1),high=Math.max(v,a0,a1,b0,b1,c0,c1);
+  if(low>.64*q||high<.12*q||high-low<.17*q)continue;
+  let gx=a1-a0,gy=b1-b0,gz=c1-c0,g=Math.hypot(gx,gy,gz);if(g<.12*q)continue;
+  gx/=g;gy/=g;gz/=g;
+  let A=gx>0?0:1,B=gy>0?2:3,C=gz>0?4:5,
+      need=gx*gx*Math.max(w[A],local(A,z,y))+gy*gy*Math.max(w[B],local(B,x,z))+gz*gz*Math.max(w[C],local(C,x,y));
+  // A nonzero uniform baseline keeps connected folds coherent across directional
+  // boundaries. The displacement is band-limited and has no pixel grain.
+  let f=.76*noise(x,y,z,s1,k)+.42*noise(x,y,z,s2,k+1)+.15*noise(x,y,z,s3,k+2);
+  let t=clamp(amplitude*scale*shield*(localOnly?1.3*need:.7+.8*need)*f,-3.8*scale,3.8*scale);
+  o[i]=Math.max(0,Ptri(d,n,x+gx*t,y+gy*t,z+gz*t));
  }return o
+}
+// Completion is not a photometric improvement-only proposal: invisible
+// geometry has no target pixels. Keep a strict photo-error envelope, then
+// minimize the six-face deficit. Always re-integrate physical light fields.
+function PphysicalModel(cur){return {phys:true,n:N,d:cur.d.map(v=>v/cur.qref),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.C,bg:cur.bg,psun:cur.sd,gain:3.2*N/55,phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0}}
+function PsurfaceVerify(cur){let m=PphysicalModel(cur);return PfullVerify(PphysRows(m,0,0,N,0,N,true,true,false),PfullAt(N),m.bg,N).rgb}
+async function PcompleteSurface(cur,tick,valid,epoch=0){
+ let audit=PdetailAudit(cur.d,N,cur.qref),best=cur,bestA=audit,limit=cur.p.rgb+Math.max(.0006,cur.p.rgb*.012),reference;
+ if(audit.deficit>=.0001){
+  // First cover the entire 3D shell, then selectively fill below-target regions.
+  // Both passes use the original immutable photo and error envelope.
+  for(let pass=0;pass<2;pass++){
+   let base=best,A=bestA,amps=pass?[2.1,3.5]:[2.6,4.2,5.2,1.5];
+   if(A.deficit<.0001)break;
+   for(let amp of amps){await tick();if(!valid())return null;
+    let d=PmicroSurface(base,A,amp,epoch+pass*1009,!!pass),a=PdetailAudit(d,N,base.qref);
+    if(a.deficit>=bestA.deficit-1e-7)continue;
+    let q=PphysEval(d,cur.sd,cur.profile,cur.ambient);
+    if(q.p.rgb<=limit&&q.loss<=cur.loss+.0025){
+     reference??=PsurfaceVerify(cur);
+     if(PsurfaceVerify(q)<=reference+Math.max(.0007,reference*.014)){let exact=PdetailAudit(q.d,N,q.qref);if(exact.deficit<bestA.deficit-1e-7){best=q;bestA=exact}}
+    }
+   }if(best===base)break
+  }
+ }
+ let result={...best,detailAudit:PdetailSummary(bestA)},weak=Object.values(result.detailAudit.faces).slice(0,5).reduce((n,v)=>n+v.weakRegions,0);
+ PphysSend(result,'360° detail audit · '+PdetailNames.map((k,i)=>k+' '+bestA.scores[i].rms.toFixed(2)).join(' · ')+' · '+weak+' below-target hidden regions');
+
+ return result
 }
 function PlinearLift(d,o,n){
  let out=new Float32Array(n**3),r=o/n,ix=new Int32Array(n),f=new Float64Array(n);
@@ -1301,13 +1389,13 @@ function PlinearLift(d,o,n){
 }
 // Cloud-type detail is a property of the whole cloud: replicate the statistics (radius,
 // sites per unit surface area, bump/hollow ratio) of caps accepted on the visible face onto
-// hidden sides, back and top. Downward-facing base surfaces are left alone.
+// hidden sides, back, top and base.
 function PspreadSites(c,sel,rad,pass){
  let n=N,nn=n*n,d=c.d,R=Math.ceil(rad*1.18)+1,lvl=.35*(c.qref||1),vis=0,hid=[];
  for(let z=R+1;z<n-R-1;z++)for(let y=R+1;y<n-R-1;y++)for(let x=R+1;x<n-R-1;x++){let i=z*nn+y*n+x;if(d[i]<lvl)continue;
   if(Math.min(d[i-1],d[i+1],d[i-n],d[i+n],d[i-nn],d[i+nn])>=lvl)continue;
   let gx=d[i-1]-d[i+1],gy=d[i-n]-d[i+n],gz=d[i-nn]-d[i+nn],gl=Math.hypot(gx,gy,gz)||1;
-  if(z>=c.Z[y*n+x]-2&&gz/gl>-.2)vis++;else if(gy/gl<=.55)hid.push(i)}
+  if(z>=c.Z[y*n+x]-2&&gz/gl>-.2)vis++;else hid.push(i)}
  let want=Math.round(sel.length/Math.max(1,vis)*hid.length),adds=sel.filter(q=>q[4]<0).length/Math.max(1,sel.length),cell=Math.max(2,Math.ceil(rad*2.1)),cn=Math.ceil(n/cell),used=new Uint8Array(cn*cn*cn),out=[];
  seed=(pass*7919+101)>>>0;for(let j=hid.length-1;j>0;j--){let k=Math.floor(rng()*(j+1)),t=hid[j];hid[j]=hid[k];hid[k]=t}
  for(let i of hid){if(out.length>=want)break;let z=i/nn|0,y=(i-z*nn)/n|0,x=i-z*nn-y*n,ci=((z/cell|0)*cn+(y/cell|0))*cn+(x/cell|0);if(used[ci])continue;used[ci]=1;out.push([1,x,y,z,rng()<adds?-1:1])}
@@ -1345,10 +1433,10 @@ async function Pcontinuous(tick,valid,options,key){
  function choose(){let fresh=stats.findIndex(x=>!x[0]);if(fresh>=0)return fresh;let t=stats.reduce((v,x)=>v+x[0],0),mx=Math.max(1e-7,...stats.map(x=>x[1]/x[0])),ix=0,top=-Infinity;
   for(let i=0;i<stats.length;i++){let v=stats[i][1]/stats[i][0]+mx*Math.sqrt(2*Math.log(t)/stats[i][0]);if(v>top){top=v;ix=i}}return ix
  }
- let score=await Pfull(best,w,pixels,1);
+ let score=await Pfull(best,w,pixels,1),photoFloor=Math.min(best.refinement?.detailPhotoFloor??Infinity,score.rgb);
  // Never trade a lower-resolution objective improvement for a worse verified image.
  while(valid()&&epochs<(options.maxEpochs??Infinity)){
-  if(score.stats?.peak<=1&&score.within1Fraction>=.999999){PphysSend({I:best.I,p:best.p,loss:best.refinement?.loss??best.p.rgb},'Converged: every valid source pixel within one level');break}
+  if(score.stats?.peak<=1&&score.within1Fraction>=.999999&&(best.refinement?.detailAudit?.deficit??Infinity)<.0001){PphysSend({I:best.I,p:best.p,loss:best.refinement?.loss??best.p.rgb},'Converged: every valid source pixel within one level');break}
   epoch++;epochs++;let band=choose(),before=score.rgb,began=performance.now(),committed=false;
   // Do not keep a separate render-worker pool while exploring candidate geometry.
   PdropRender();
@@ -1359,11 +1447,16 @@ async function Pcontinuous(tick,valid,options,key){
    let verified=await Pfull(candidate,w,pixels,1);
    if(!valid())break;
    if(verified.backend!==score.backend){PdropRender();score=await Pfull(best,w,pixels,1);PdropRender();verified=await Pfull(candidate,w,pixels,1);if(!valid())break}
-   let good=verified.rgb<score.rgb-1e-8||(Math.abs(verified.rgb-score.rgb)<=1e-8&&verified.within1Fraction>score.within1Fraction);
-   if(good){best=candidate;score=verified;held=0;committed=true}
+   let oldDetail=best.refinement?.detailAudit,newDetail=candidate.refinement?.detailAudit,
+       detailOK=!oldDetail||newDetail&&newDetail.deficit<=oldDetail.deficit+.0002,
+       good=detailOK&&(verified.rgb<score.rgb-1e-8||(Math.abs(verified.rgb-score.rgb)<=1e-8&&verified.within1Fraction>score.within1Fraction));
+   // If relief is missing, permit a small, explicitly bounded one-time completion
+   // tradeoff; do not let ongoing epochs accumulate photo error.
+   if(newDetail&&(!oldDetail||newDetail.deficit<oldDetail.deficit*.85-1e-6)&&verified.rgb<=photoFloor+Math.max(.0006,photoFloor*.012))good=true;
+   if(good){best=candidate;score=verified;photoFloor=Math.min(photoFloor,score.rgb);held=0;committed=true}
    else{held++;PdropRender()}
   }else held++;
-  stats[band][0]++;stats[band][1]+=Math.max(0,before-score.rgb)/Math.max(.001,(performance.now()-began)/1000);best.refinement={...best.refinement,epoch,schedule:stats.map(x=>x.slice())};
+  stats[band][0]++;stats[band][1]+=Math.max(0,before-score.rgb)/Math.max(.001,(performance.now()-began)/1000);best.refinement={...best.refinement,epoch,detailPhotoFloor:photoFloor,schedule:stats.map(x=>x.slice())};
   PphysSend({I:best.I,p:best.p,loss:best.refinement?.loss??best.p.rgb},'Continuous epoch '+epoch+' · scale '+(band+1)+'/5 · '+(held?'retained best, trying another scale':'verified improvement')+' · verified error '+(score.rgb*100).toFixed(4)+'% · '+(score.within1Fraction*100).toFixed(2)+'% within 1 level');
   if(key&&(committed||epoch%5===0)){PresidentFit={key,value:{best,history}};await Pcache(key,PresidentFit.value)}
   await tick()
@@ -1381,7 +1474,7 @@ async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
   // as geometry-independent physical hypotheses. The full verification gate decides.
   if(epoch&&epoch%3===1){let alt=[0,.5,1][Math.floor(epoch/3)%3];if(alt===profile)alt=profile===0?1:0;let q=PphysEval(cur.d,psun,alt,ambient);if(q.loss<cur.loss-1e-8){cur=q;profile=alt;PphysSend(cur,'Accepted alternative scattering and silver-lining hypothesis')}}
   if(epoch&&epoch%3===2){let alt=[0,.25,.55][Math.floor(epoch/3)%3];if(alt===ambient)alt=ambient===0?.55:0;let q=PphysEval(cur.d,psun,profile,alt);if(q.loss<cur.loss-1e-8){cur=q;ambient=alt;PphysSend(cur,'Accepted directional skylight hypothesis')}}
-  if(epoch&&epoch%4===2){let q=PphysEval(PmicroSurface(cur.d,epoch),psun,profile,ambient);if(q.loss<cur.loss-1e-8){cur=q;PphysSend(cur,'Accepted volumetric micro-erosion and condensation detail')}}
+  
   PphysSend(cur,'Physical light transport · sun from above the horizon');
   let iters=extra||(li===0?8:10),misses=0;
   for(let it=0;it<iters;it++){await tick();if(!valid())return null;
@@ -1396,9 +1489,10 @@ async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
    if(misses>=4&&it>iters*.6)break;
   }
  }
- if(cont&&cur.d===e.d&&(cur.profile||0)===(e.physModel.phaseProfile||0)&&(cur.ambient||0)===(e.physModel.ambientProfile||0))return e;
- let model={phys:true,n:N,d:cur.d.map(v=>v/cur.qref),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.C,bg:cur.bg,psun,gain:3.2*N/55,phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0};
- return {...Psmall(e),d:cur.d,raw:cur.d,C:cur.C,I:cur.I,p:cur.p,physModel:model,refinement:{qref:cur.qref,loss:cur.loss,Z:cur.Z,epoch:epoch||e.refinement?.epoch||0}}
+ cur=await PcompleteSurface(cur,tick,valid,epoch);if(!valid()||!cur)return null;
+ if(cont&&cur.d===e.d&&e.refinement?.detailAudit&&(cur.profile||0)===(e.physModel.phaseProfile||0)&&(cur.ambient||0)===(e.physModel.ambientProfile||0))return e;
+ let model=PphysicalModel(cur);
+ return {...Psmall(e),d:cur.d,raw:cur.d,C:cur.C,I:cur.I,p:cur.p,physModel:model,refinement:{qref:cur.qref,loss:cur.loss,Z:cur.Z,detailAudit:cur.detailAudit,epoch:epoch||e.refinement?.epoch||0}}
 }
 // Single physical renderer for every view, including the original one.
 // Sparse brick map is conservative for trilinear interpolation: every nonzero
@@ -1549,14 +1643,14 @@ inverseGradient=function(e){
 };
 // Micro-texture of the cloud type: measure the bounded surface-offset field on the visible face
 // (RMS amplitude and correlation length from its gradient) and synthesize the same statistics
-// on hidden sides, back and top with an isotropic 3-D field. Base (downward-facing) excluded.
+// on hidden sides, back, top and base with an isotropic 3-D field.
 function PspreadShell(e){
  let f=e.anchor||e.field,u=e.offset;if(!f||!u||!e.Z)return null;let n=N,nn=n*n,s2=0,g2=0,cnt=0,hid=[];
  for(let z=1;z<n-1;z++)for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){let i=z*nn+y*n+x;if(f.owner[i]<0||Math.abs(f.sdf[i])>1.6)continue;
   let gx=f.sdf[i-1]-f.sdf[i+1],gy=f.sdf[i-n]-f.sdf[i+n],gz=f.sdf[i-nn]-f.sdf[i+nn],gl=Math.hypot(gx,gy,gz)||1;
   let vis=z>=e.Z[y*n+x]-2&&gz/gl>-.2; // (gx,gy,gz) is the outward normal
   if(vis){if(u[i]!==0){s2+=u[i]*u[i];let a=u[i+1]-u[i-1],b=u[i+n]-u[i-n],c=u[i+nn]-u[i-nn];g2+=(a*a+b*b+c*c)/4;cnt++}}
-  else if(gy/gl<=.55)hid.push(i)}
+  else hid.push(i)}
  if(cnt<50||!hid.length)return null;let sig=Math.sqrt(s2/cnt),sg=Math.sqrt(g2/cnt)||sig,lam=clamp(2*Math.PI*sig/sg,1.2,n/8);
  let {g,ii,tt,size:q}=fastNoiseField(n,lam/2,4242),out=u.slice(),ns=[];
  for(let i of hid){let z=i/nn|0,y=(i-z*nn)/n|0,x=i-z*nn-y*n,fx=tt[x],fy=tt[y],fz=tt[z],o=(ii[z]*q+ii[y])*q+ii[x],o2=o+q*q;
@@ -1725,7 +1819,7 @@ async function PgamePack(opt={}){
   lighting:{sunDirectionOfTravel:[sd[0],-sd[1],sd[2]],sunElevationDeg:Math.asin(clamp(sd[1],-1,1))*180/Math.PI,phaseFunction:{type:'Henyey-Greenstein, multiple-scattering octaves',g:PG,profile:m.phaseProfile||0,forwardBlend:{g:.52,weight:.30*(m.phaseProfile||0)},silverLining:{power:8,strength:.35*(m.phaseProfile||0)},backwardBlend:{g:-.18,weight:.22*(m.phaseProfile||0)},skyZenithWeight:m.ambientProfile||0,octaves:Poctaves(0,m.phaseProfile||0).map((o,i)=>({energy:Math.pow(.55,i),extinctionScale:Math.pow(.32,i),g:PG*Math.pow(.5,i)}))},
    measuredLightColorsLinear:{sun:[m.Cp[0],m.Cp[4],m.Cp[8]],skyDome:[m.Cp[1],m.Cp[5],m.Cp[9]],ground:[m.Cp[2],m.Cp[6],m.Cp[10]],aerialPerspective:[m.Cp[3],m.Cp[7],m.Cp[11]]},ambientDiffusionExtinctionScale:PKAMB},
   atlases:{slicesAlong:'Z (0 = farthest from camera)',tilesPerRow:A.cols,rows:A.rows,tileSize:n,lightingChannels:{R:'sun transmittance',G:'sky-dome visibility',B:'ground visibility',A:'density'}},
-  mesh:{iso:.5,vertices:me.P.length/3,triangles:me.I.length/3,vertexColors:'baked physical radiance, linear'}};
+  mesh:{iso:.5,vertices:me.P.length/3,triangles:me.I.length/3,vertexColors:'baked physical radiance, linear'},surfaceDetail:best.refinement?.detailAudit};
  add('cloud_params.json',new TextEncoder().encode(JSON.stringify(meta,null,1)));
  add('README.txt',new TextEncoder().encode(PREADME(n,size,A)));
  return files
