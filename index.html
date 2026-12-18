@@ -22,7 +22,7 @@ progress{width:100%;height:10px;accent-color:var(--acc);margin-top:14px}#status{
 <label id="drop"><input id="file" type="file" accept="image/*"><span><b>Drop a cloud photo here</b><br>or click to choose a file</span></label>
 <div class="row" style="margin-top:12px"><label class="f">Background in the photo<select id="bg"><option value="auto">Detect automatically</option><option value="alpha">Transparent</option><option value="blue">Sky</option><option value="black">Black</option><option value="white">White</option></select></label><label class="f">Detail<select id="quality"><option value="64">Quick preview</option><option value="96" selected>Balanced</option><option value="128">High detail</option></select></label></div></section>
 <section><h2><span class="n">2</span>Fit the cloud</h2><p class="sub">Builds rounded billows in 3D, then refines shape and lighting with real cloud physics (sunlight through the atmosphere, multiple scattering in droplets, skylight, ground bounce) until a render matches your photo.</p>
-<div class="row"><button class="primary" id="fit" disabled>Fit cloud</button><button id="stop" disabled>Stop</button><button id="refine" disabled>Refine more</button></div>
+<div class="row"><button class="primary" id="fit" disabled>Fit cloud</button><button id="stop" disabled>Stop</button><button id="refine" disabled>Refine continuously</button></div>
 <progress id="progress" max="20" value="0"></progress><div id="status" role="status">Load a photo to begin.</div><p id="highscore"></p>
 <div class="panels"><div><label>Your photo</label><canvas id="target" width="256" height="256"></canvas></div><div><label>Physical render</label><canvas id="result" width="256" height="256"></canvas></div><div><label>Difference (brighter = further off)</label><canvas id="error" width="256" height="256"></canvas></div></div>
 <details><summary>Fit metrics and log</summary><div class="stat"><div><small>Colour error</small><b id="rgb">—</b></div><div><small>Opacity error</small><b id="alpha">—</b></div><div><small>Detail error</small><b id="detail">—</b></div><div><small>Side balance</small><b id="variation">—</b></div><div><small>Ridges</small><b id="straight">—</b></div></div><pre id="log"></pre><div class="row"><button id="save" disabled>Save render PNG</button><button id="volume" disabled>Raw fit data (JSON)</button><button id="diagnostics" disabled>Fit log</button></div></details></section>
@@ -544,16 +544,16 @@ async function BshellFit(e,steps,tick,valid){
 // Persistent candidate lanes: whole-billow candidates remain independent, so
 // independent radiative transfer solves can run in parallel. Only the winner's
 // large arrays leave a lane. The fallback runs exactly the same batch locally.
-let Pcount=3,Ppool=null,Ptarget=null,Pgeneration=0,PcandidateSeconds=0,PcandidateCount=0;
-let PguideUsed=false,Pcanonical=null;
+let Pcount=3,Ppool=null,Ptarget=null,Pgeneration=0,PcandidateSeconds=0,PcandidateCount=0,PbaseOwner=null,PbaseCopies=0,PphysicalCount=0,PphysicalSeconds=0;
+let PguideUsed=false,Pcanonical=null,Pactive=false;
 function Ptransfer(obj){let out=[],seen=new Set(),visited=new Set();function v(o){if(!o||typeof o!=='object'||visited.has(o))return;visited.add(o);if(ArrayBuffer.isView(o)){if(!seen.has(o.buffer)){seen.add(o.buffer);out.push(o.buffer)}return}for(let k of Object.keys(o))v(o[k])}v(obj);return out}
 class PLane{
  constructor(){this.w=new Worker(self.location.href);this.pending=new Map();this.id=0;this.w.onmessage=ev=>{let m=ev.data,p=this.pending.get(m.id);if(!p)return;this.pending.delete(m.id);m.error?p.reject(Error(m.error)):p.resolve(m.value)};this.w.onerror=e=>{for(let p of this.pending.values())p.reject(Error(e.message||'Worker failed'));this.pending.clear()}}
  ask(task,data={},trans=[]){return new Promise((resolve,reject)=>{let id=++this.id;this.pending.set(id,{resolve,reject});try{this.w.postMessage({Pjob:task,id,...data},trans)}catch(e){this.pending.delete(id);reject(e)}})}
  close(){this.w.terminate();for(let p of this.pending.values())p.reject(Error('Canceled'));this.pending.clear()}
 }
-function Pclose(){if(Ppool)Ppool.forEach(w=>w.close());Ppool=null}
-async function Pinit(pixels,n){Ptarget=pixels;Pgeneration++;prep(pixels,n);if(typeof Worker==='undefined'||Pcount<2)return;try{if(!Ppool)Ppool=Array.from({length:Pcount},()=>new PLane());await Promise.all(Ppool.map(l=>l.ask('prepare',{pixels,n,full:PfullAt(n),transparent:PTRANS})));}catch(err){Pclose();}}
+function Pclose(){if(Ppool)Ppool.forEach(w=>w.close());Ppool=null;PbaseOwner=null}
+async function Pinit(pixels,n){Ptarget=pixels;Pgeneration++;PbaseOwner=null;prep(pixels,n);if(typeof Worker==='undefined'||Pcount<2)return;try{if(!Ppool)Ppool=Array.from({length:Pcount},()=>new PLane());await Promise.all(Ppool.map(l=>l.ask('prepare',{pixels,n,full:PfullAt(n),transparent:PTRANS})));}catch(err){Pclose();}}
 let PlaneWinner=null,PlaneRender=null,PlaneMap=null,PlanePhoto=null,PlanePhysical=null;
 function Psmall(e){return {p:e.p,g:e.g,mass:e.mass,rough:e.rough,extinctionScale:e.extinctionScale,microStrength:e.microStrength,physicsMode:e.physicsMode,form:e.form}}
 function Pcandidate(desc){sun=desc.sun;PHYS_ON=!!desc.phys;physicsMode=desc.phys?0:1;microStrength=desc.micro??1.1;extinctionScale=desc.phys?1:(desc.ext??.42);return Bmodel(desc.form,desc.rough??1)}
@@ -584,10 +584,10 @@ async function Phandle(a){
   for(let d of a.descs){let q=Pcandidate(d),gate=Pgate(chosen,q,a.kind);if(gate){chosen=q;PlaneWinner=q;state={sun:d.sun,ext:d.ext,micro:d.micro}}}
   return {value:PlaneWinner?{summary:Psmall(PlaneWinner),state}:null};
  }
- if(a.Pjob==='physical-base'){PlanePhysical={d:a.d,sd:a.sd};PsetTF();return {value:true}}
+ if(a.Pjob==='physical-base'){PlanePhysical={d:a.d,sd:a.sd,profile:a.profile||0,ambient:a.ambient||0};PsetTF();return {value:true}}
  if(a.Pjob==='physical-trials'){
   let best=null,chosen=-1;for(let i=0;i<a.trials.length;i++){
-   let t=a.trials[i],d=mutateEvents(PlanePhysical,{selected:t.sel,r:a.rad,pass:a.pass},t.amp),q=PphysEval(d,PlanePhysical.sd);
+   let t=a.trials[i],d=mutateEvents(PlanePhysical,{selected:t.sel,r:a.rad,pass:a.pass},t.amp),q=PphysEval(d,PlanePhysical.sd,PlanePhysical.profile,PlanePhysical.ambient);
    if(!best||q.loss<best.loss){best=q;chosen=t.index}
   }
   PlaneWinner=best;return {value:best?{loss:best.loss,index:chosen}:null}
@@ -635,10 +635,10 @@ async function Popt(e,steps,tick,valid){
  }return e
 }
 
-const PCACHE='physical-prefix-v3-2026-12-18';let PresidentFit=null;
-async function PcacheKey(pixels,n,options){
+const PCACHE='physical-prefix-v4-2026-12-18';let PresidentFit=null;
+async function PcacheKey(pixels,n,options,version=PCACHE){
  if(!globalThis.crypto?.subtle)return null;
- let blobs=[new TextEncoder().encode(JSON.stringify([PCACHE,n,PTRANS,options.coarseSteps,options.fineSteps,options.shellSteps,options.lanes])),pixels,PFULL.get(n)||pixels];
+ let blobs=[new TextEncoder().encode(JSON.stringify([version,n,PTRANS,options.coarseSteps,options.fineSteps,options.shellSteps,options.lanes])),pixels,PFULL.get(n)||pixels];
  for(let q of options.fine||[])blobs.push(new Uint32Array([q.n]),q.pixels,q.full||q.pixels);
  let hash=await crypto.subtle.digest('SHA-256',await new Blob(blobs).arrayBuffer());return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
 }
@@ -651,21 +651,26 @@ async function Pcache(key,value){
 }
 
 async function Pfit(pixels,n,rounds,refine,options={}){
- stopped=false;let id=++serial,tick=()=>new Promise(r=>setTimeout(r,0)),valid=()=>!stopped&&id===serial;
+ if(Pactive)return;Pactive=true;stopped=false;let id=++serial,tick=()=>globalThis.scheduler?.yield?.()||new Promise(r=>setTimeout(r,0)),valid=()=>!stopped&&id===serial;
  Pcount=options.lanes||Math.max(1,Math.min(n>=128?2:3,((typeof navigator!=='undefined'?navigator.hardwareConcurrency:4)||4)-1,(typeof navigator!=='undefined'&&navigator.deviceMemory&&navigator.deviceMemory<=2)?1:3));
- let completed=false,key=null,cacheHit=false;PcandidateCount=0;PcandidateSeconds=0;
+ let completed=false,key=null,cacheHit=false;PcandidateCount=0;PcandidateSeconds=0;PbaseCopies=0;PphysicalCount=0;PphysicalSeconds=0;
  try{
  if(!refine){
   key=await PcacheKey(pixels,n,options);
   let hit=key&&PresidentFit?.key===key?PresidentFit.value:await Promise.race([Pcache(key),new Promise(r=>setTimeout(()=>r(null),1500))]);
+  if(!hit&&key&&typeof indexedDB!=='undefined'){let legacy=await PcacheKey(pixels,n,options,'physical-prefix-v3-2026-12-18');hit=await Promise.race([Pcache(legacy),new Promise(r=>setTimeout(()=>r(null),1500))]);if(hit?.best?.physModel)void Pcache(key,hit)}
   if(!valid())return;
   if(hit?.best?.physModel){fitDisplayN=n;
    if(best!==hit.best)PdropRender();best=hit.best;history=hit.history;N=best.physModel.n;Ptarget=n===N?pixels:options.fine?.find(q=>q.n===N)?.pixels||resamplePixels(pixels,n,N);
    prep(Ptarget,N);PsetTF();D=best.d;coef=best.C;cacheHit=true;completed=true;PresidentFit={key,value:hit};return
   }
  }
+ if(refine&&best?.physModel){
+  key=PresidentFit?.key||null;
+  await Pcontinuous(tick,valid,options,key);
+  if(best?.physModel){D=best.d;coef=best.C;completed=true}return
+ }
  Pcanonical=null;PdropRender();PresidentFit=null;PHYS_ON=false;
- if(refine&&best?.physModel){if(Ptarget)await Pinit(Ptarget,N);best=await Prefine(best,null,tick,valid,10);if(valid()&&best){D=best.d;coef=best.C;completed=true}return;}
  if(refine&&best?.anchor){best=await BshellFit(best,3,tick,valid);if(valid()){D=best.d;coef=best.C;report(best,'Refined bounded surface without moving parent geometry');completed=true;}return;}
  if(!refine||!best?.form){
    best=null;fitDisplayN=n;let coarse=Math.min(48,n);let p=coarse===n?pixels:resamplePixels(pixels,n,coarse);await Pinit(p,coarse);history=[];physicsMode=1;microStrength=1.1;extinctionScale=.42;sun=[-.76,-.5,.4];billows=Pseed();
@@ -686,8 +691,13 @@ async function Pfit(pixels,n,rounds,refine,options={}){
  if(!valid())return;
  if(best.form.some(p=>p.guideId)){let e=best;best=await Pbatch([.7,1.15].map(x=>Pdesc(PcenterRepair(e,x),e.rough)),best,'ownership');report(best,'Review annotated lobe center ownership · '+PcenterOwners(best.form).correct+'/16 distinct centers');}
  best=await BshellFit(best,options.shellSteps??3,tick,valid);if(!valid())return;
- best=await PphysStage(best,tick,valid);if(!valid()||!best)return;best=await Prefine(best,options.fine,tick,valid);if(!valid()||!best)return;D=best.d;coef=best.C;completed=true;
- }finally{Pclose();PfieldKey='';PfieldValue=PgeomOwner=PgeomLight=null;if(completed&&valid()&&best){if(key&&!cacheHit){PresidentFit={key,value:{best,history}};void Pcache(key,PresidentFit.value);}postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:!!best.physModel,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit}});}}
+ best=await PphysStage(best,tick,valid);if(!valid()||!best)return;let physical=await Prefine(best,options.fine,tick,valid);if(!valid()||!physical)return;best=physical;D=best.d;coef=best.C;completed=true;
+ }finally{Pactive=false;Pclose();PfieldKey='';PfieldValue=PgeomOwner=PgeomLight=null;
+ if((completed&&valid()||stopped&&refine)&&best?.physModel){
+  if(key&&!cacheHit){PresidentFit={key,value:{best,history}};void Pcache(key,PresidentFit.value)}
+  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,epoch:best.refinement?.epoch||0}})
+ }else if(stopped)postMessage({type:'stopped'})
+}
 }
 // The annotated parent defines a visible region, not a scalar "bright pixel".
 // Check whether a distinct parent owns the center/nearby visible sectors.
@@ -829,7 +839,10 @@ function Pvd3(e,d,X,Y,Z){if(d<=0)return 0;return Pvd(e,d*(.5+.5*PmicroAt(e,X,Y,Z
 // Henyey-Greenstein phase g=0.85 (cloud droplets). Sky dome from above and dark ground
 // from below, each attenuated by the diffusion optical depth (1-g)*tau.
 const PKAMB=.15,PG=.85;
-function Poctaves(cosT){let a=[],g=PG;for(let i=0;i<4;i++){let gi=g*Math.pow(.5,i),hg=(1-gi*gi)/Math.pow(1+gi*gi-2*gi*cosT,1.5);a.push([Math.pow(.55,i),Math.pow(.32,i),hg])}return a}
+function Poctaves(cosT,profile=0){let a=[],g=PG;for(let i=0;i<4;i++){let gi=g*Math.pow(.5,i),hg=(1-gi*gi)/Math.pow(1+gi*gi-2*gi*cosT,1.5);if(profile){let back=-.18,forward=.52,H=k=>(1-k*k)/Math.pow(1+k*k-2*k*cosT,1.5);
+   if(i===0)hg=hg*(1-.30*profile)+.30*profile*H(forward)+.35*profile*Math.pow(Math.max(0,cosT),8);
+   if(i===3)hg=hg*(1-.22*profile)+.22*profile*H(back)
+  }a.push([Math.pow(.55,i),Math.pow(.32,i),hg])}return a}
 function PsunBasis(oc,t){let v=0;for(let [a,b,h] of oc)v+=a*h*Math.exp(-b*t);return v}
 function Ptri(arr,n,X,Y,Z){X=clamp(X,0,n-1.001);Y=clamp(Y,0,n-1.001);Z=clamp(Z,0,n-1.001);let nn=n*n,a=X|0,b=Y|0,c=Z|0,fx=X-a,fy=Y-b,fz=Z-c,p=c*nn+b*n+a;return ((arr[p]*(1-fx)+arr[p+1]*fx)*(1-fy)+(arr[p+n]*(1-fx)+arr[p+n+1]*fx)*fy)*(1-fz)+((arr[p+nn]*(1-fx)+arr[p+nn+1]*fx)*(1-fy)+(arr[p+nn+n]*(1-fx)+arr[p+nn+n+1]*fx)*fy)*fz}
 // One set of fixed light-space rays per solar direction: O(n³), not O(n⁴).
@@ -950,7 +963,7 @@ function PfrontOutput(result,physical,pixels,w,stats){
 // Geometry rays use the existing native renderer, completely unchanged.
 function PrenderOrbitRows(e,cal,az,el,w,y0,y1,geometry=false){if(e.phys)return PphysRows(e,az,el,w,y0,y1,false,false,geometry);
  let n=e.n,nn=n*n,center=(n-1)/2,scale=n*1.45/w,dz=.4,ds=55/n*dz,C=e.C,ang=az*Math.PI/180,vert=el*Math.PI/180,f=[Math.sin(ang)*Math.cos(vert),-Math.sin(vert),Math.cos(ang)*Math.cos(vert)],r=[Math.cos(ang),0,-Math.sin(ang)],u=[Math.sin(ang)*Math.sin(vert),Math.cos(vert),Math.cos(ang)*Math.sin(vert)],sun=e.sun,q=Math.hypot(...sun),mu=-(sun[0]*f[0]+sun[1]*f[1]+sun[2]*f[2])/q,mu0=-sun[2]/q,phase=clamp(((1.36-1.2*mu0)/(1.36-1.2*mu))**1.5,.30,3);
- let ps=e.psun||e.sun,confidence=Math.pow(Math.max(0,f[2]),5),sq=Math.hypot(...ps),tx=-ps[0]/sq,ty=-ps[1]/sq,tz=-ps[2]/sq,oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/sq);
+ let ps=e.psun||e.sun,confidence=Math.pow(Math.max(0,f[2]),5),sq=Math.hypot(...ps),tx=-ps[0]/sq,ty=-ps[1]/sq,tz=-ps[2]/sq,oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/sq,e.phaseProfile||0);
  let out=new Uint8ClampedArray((y1-y0)*w*4),cw=cal?.w||0,cm=cal?.map||null;
  for(let y=y0;y<y1;y++)for(let x=0;x<w;x++){
   let px=(x-(w-1)/2)*scale,py=(y-(w-1)/2)*scale,ox=center+px*r[0]+py*u[0],oy=center+px*r[1]+py*u[1],oz=center+px*r[2]+py*u[2],trans=1,R=0,G=0,B=0;
@@ -1213,7 +1226,14 @@ function Pquantile(a,k){let l=0,r=a.length-1;while(l<r){let p=a[(l+r)>>1],i=l,j=
 // Geometry-only fields are independent of solar direction and reused when
 // evaluating alternate illumination for the very same immutable density.
 let PgeomOwner=null,PgeomLight=null;
-function PphysEval(d,sd){
+const PphaseTables=new Map(),PphaseStep=1024;
+function PphaseTable(mu,profile){
+ let key=mu+'|'+profile,t=PphaseTables.get(key);if(t)return t;
+ let oc=Poctaves(mu,profile),a=oc.map(([w,b,h])=>w*h),b=oc.map(v=>v[1]);t=new Float64Array(45*PphaseStep+2);
+ for(let i=0;i<t.length;i++){let z=i/PphaseStep;t[i]=a[0]*Math.exp(-b[0]*z)+a[1]*Math.exp(-b[1]*z)+a[2]*Math.exp(-b[2]*z)+a[3]*Math.exp(-b[3]*z)}
+ if(PphaseTables.size>=12)PphaseTables.delete(PphaseTables.keys().next().value);PphaseTables.set(key,t);return t
+}
+function PphysEval(d,sd,profile=0,ambient=0){
  let n=N,len=d.length,q0=Math.hypot(...sd)||1;sd=sd.map(v=>v/q0);
  let g=PgeomOwner===d?PgeomLight:null,ph;
  if(!g){
@@ -1230,28 +1250,47 @@ function PphysEval(d,sd){
   for(let i=0;i<len;i++){sv[i]=(2*Math.exp(-PKAMB*ph.tu[i])+sv[i])/6;if(ov[i]>0)GR[i]=Math.exp(-PKAMB*ph.td[i])}
   PgeomOwner=d;PgeomLight=g={qref,ov,tu:ph.tu,td:ph.td,sv,GR};
  }else ph=PphysFields(g.ov,sd,true,g);
- let {ov,qref,sv,GR,tu,td}=g,ts=ph.ts,oc=Poctaves(sd[2]),SB=new Float32Array(len),a=oc.map(([w,b,h])=>w*h),b=oc.map(v=>v[1]);
- for(let i=0;i<len;i++){if(ov[i]<=0)continue;let t=ts[i];SB[i]=a[0]*Math.exp(-b[0]*t)+a[1]*Math.exp(-b[1]*t)+a[2]*Math.exp(-b[2]*t)+a[3]*Math.exp(-b[3]*t)}
+ let {ov,qref,sv,GR,tu,td}=g,ts=ph.ts,SB=new Float32Array(len),table=PphaseTable(sd[2],profile);
+ // Independent zenith-vs-horizon radiance weighting: use the already integrated
+ // sky paths, never a screen-space tint or brightness-to-depth rule.
+ if(ambient){let b=new Float32Array(len),w=1-ambient;for(let i=0;i<len;i++)b[i]=w*sv[i]+ambient*Math.exp(-PKAMB*tu[i]);sv=b}
+ for(let i=0;i<len;i++){if(ov[i]<=0)continue;let t=ts[i]*PphaseStep,j=t|0;SB[i]=table[j]+(table[j+1]-table[j])*(t-j)}
  let {F,Z}=project(ov,SB,GR,sv),sol=PphysSolve(F),C=sol.C,I=sol.I,p={rgb:sol.rgb,alpha:0,detail:0,edgeRGB:sol.edge,colorContrast:0,edgeDeficit:0,litShadow:0};
- return {d,ts,tu,td,sv,Z,C,I,p,loss:sol.loss,sd,qref,beta:0,bg:sol.bg}
+ return {d,ts,tu,td,sv,Z,C,I,p,loss:sol.loss,sd,qref,profile,ambient,beta:0,bg:sol.bg}
 }
-function PphysSites(c,rad,cap){
+function PphysSites(c,rad,cap,phase=0){
  let n=N,R=Math.ceil(rad*1.18)+1,s=Math.max(1,Math.round(rad*.6)),lum=(a,i)=>.2126*a[4*i]+.7152*a[4*i+1]+.0722*a[4*i+2],sil=[],add=[],carve=[];
  const zc=z=>clamp(Math.round(z),R+1,n-R-2);
- for(let y=R+1;y<n-R-1;y+=s)for(let x=R+1;x<n-R-1;x+=s){let p=y*n+x,a=c.I[4*p+3]<.4&&PWV[p]>0?3*Math.abs(lum(PTF,p)-lum(c.I,p)):0;
+ for(let y=R+1+(phase*3)%s;y<n-R-1;y+=s)for(let x=R+1+phase%s;x<n-R-1;x+=s){let p=y*n+x,a=c.I[4*p+3]<.4&&PWV[p]>0?3*Math.abs(lum(PTF,p)-lum(c.I,p)):0;
   if(Math.abs(a)>.06){let z=-1;if(a<0||c.I[4*p+3]>.3)z=c.Z[p];else{let b=0;for(let dy=-R;dy<=R;dy++)for(let dx=-R;dx<=R;dx++){let q=(y+dy)*n+x+dx;if(c.I[4*q+3]>b){b=c.I[4*q+3];z=c.Z[q]}}}
    if(z>=0)sil.push([Math.abs(a),x,y,zc(z),a>0?-1:1]);continue}
   if(c.I[4*p+3]<.5||PWV[p]<=0)continue;let l=lum(PTF,p)-lum(c.I,p);if(Math.abs(l)<.015)continue;(l>0?add:carve).push([Math.abs(l),x,y,zc(c.Z[p]),0])}
- const pick=(a,sg)=>{a.sort((u,v)=>v[0]-u[0]);let out=[];for(let q of a){if(out.length>=cap)break;if(out.some(o=>(o[1]-q[1])**2+(o[2]-q[2])**2+(o[3]-q[3])**2<(rad*2.1)**2))continue;out.push(sg===null?q:[q[0],q[1],q[2],q[3],sg])}return out};
+ const pick=(a,sg)=>{
+ a.sort((u,v)=>v[0]-u[0]);let out=[],grid=new Map(),cell=rad*2.1,r2=cell*cell,stride=Math.ceil(n/cell)+2;
+ for(let q of a){if(out.length>=cap)break;let x=(q[1]/cell)|0,y=(q[2]/cell)|0,z=(q[3]/cell)|0,key=(z*stride+y)*stride+x,near=false;
+  for(let dz=-1;dz<=1&&!near;dz++)for(let dy=-1;dy<=1&&!near;dy++)for(let dx=-1;dx<=1&&!near;dx++){let list=grid.get(key+(dz*stride+dy)*stride+dx);if(list)for(let o of list)if((o[1]-q[1])**2+(o[2]-q[2])**2+(o[3]-q[3])**2<r2){near=true;break}}
+  if(near)continue;let v=sg===null?q:[q[0],q[1],q[2],q[3],sg];out.push(v);let list=grid.get(key);if(list)list.push(v);else grid.set(key,[v])
+ }return out};
  let A=pick(add,-1),Cv=pick(carve,1);
  return {sil:pick(sil,null),add:A,carve:Cv,addFlip:A.map(q=>[q[0],q[1],q[2],q[3],1]),carveFlip:Cv.map(q=>[q[0],q[1],q[2],q[3],-1])}
 }
 function PphysSend(c,label){
- let rgb=c.p.rgb;history.push({label,resolution:N,objective:c.loss,rgb,alpha:c.p.alpha,detail:c.p.detail});
+ let rgb=c.p.rgb;history.push({label,resolution:N,objective:c.loss,rgb,alpha:c.p.alpha,detail:c.p.detail});if(history.length>240)history.splice(0,history.length-240);
  let px=rgba(c.I),n=fitDisplayN||N;if(n!==N){let out=new Uint8ClampedArray(n*n*4);for(let y=0;y<n;y++)for(let x=0;x<n;x++){let i=(Math.floor(y*N/n)*N+Math.floor(x*N/n))*4;out.set(px.subarray(i,i+4),(y*n+x)*4)}px=out}
  postMessage({type:'progress',label:`${N}³ · ${label}`,history,metrics:{rgb,alpha:c.p.alpha,detail:c.p.detail,variation:0,straight:0},pixels:px,n},[px.buffer])
 }
 // Volume-preserving trilinear upsampling: no re-thresholding, no added detail.
+// Multiscale 3D shell perturbation inspired by the reference's fBm, micro-grain
+// and sparse sparkle. It changes condensate, not a projected color or lightmap.
+function PmicroSurface(d,epoch){
+ let n=N,nn=n*n,o=d.slice(),k=epoch*1777,s=Math.max(1.6,n/64),a=[.025,.045,.06][epoch%3];
+ for(let z=1;z<n-1;z++)for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){
+  let i=z*nn+y*n+x,v=d[i];if(v<.02||v>.98)continue;
+  let low=Math.min(d[i-1],d[i+1],d[i-n],d[i+n],d[i-nn],d[i+nn]),high=Math.max(d[i-1],d[i+1],d[i-n],d[i+n],d[i-nn],d[i+nn]);if(high-low<.10||low>.8)continue;
+  let b=.62*noise(x,y,z,s*2,k)+.30*noise(x,y,z,s,k+1)+.15*noise(x,y,z,Math.max(.8,s*.46),k+2),spark=.10*Math.pow(Math.max(0,noise(x,y,z,.83,k+3)),10);
+  o[i]=clamp(v+a*(b+spark)*Math.min(1,(high-low)*2.5))
+ }return o
+}
 function PlinearLift(d,o,n){
  let out=new Float32Array(n**3),r=o/n,ix=new Int32Array(n),f=new Float64Array(n);
  for(let x=0;x<n;x++){let q=clamp((x+.5)*r-.5,0,o-1.001);ix[x]=q|0;f[x]=q-ix[x]}
@@ -1275,41 +1314,91 @@ function PspreadSites(c,sel,rad,pass){
  return out
 }
 
-async function PphysicalTrial(cur,trials,rad,pass,valid){
- if(!trials.length)return null;
+async function PphysicalTrial(cur,trials,rad,pass,valid,epsilon=1e-6){
+ if(!trials.length)return null;let t0=performance.now();PphysicalCount+=trials.length;try{
  if(Ppool&&trials.length>1&&N<=192){
   try{
-   await Promise.all(Ppool.map(l=>l.ask('physical-base',{d:cur.d,sd:cur.sd})));
+   if(PbaseOwner!==cur){
+    let d=cur.d;
+    if(globalThis.crossOriginIsolated&&typeof SharedArrayBuffer==='function'){let v=new Float32Array(new SharedArrayBuffer(d.byteLength));v.set(d);d=v;PbaseCopies+=d.byteLength}else PbaseCopies+=d.byteLength*Ppool.length;
+    await Promise.all(Ppool.map(l=>l.ask('physical-base',{d,sd:cur.sd,profile:cur.profile,ambient:cur.ambient})));PbaseOwner=cur
+   }
    const groups=Array.from({length:Math.min(trials.length,Ppool.length)},()=>[]);
    trials.forEach((t,i)=>groups[i%groups.length].push(t));
    let options=await Promise.all(groups.map((g,i)=>Ppool[i].ask('physical-trials',{trials:g,rad,pass})));
    let ix=-1;for(let i=0;i<options.length;i++)if(options[i]&&(ix<0||options[i].loss<options[ix].loss||(options[i].loss===options[ix].loss&&options[i].index<options[ix].index)))ix=i;
-   if(!valid()||ix<0||options[ix].loss>=cur.loss-1e-6)return null;
+   if(!valid()||ix<0||options[ix].loss>=cur.loss-epsilon)return null;
    return {candidate:await Ppool[ix].ask('take'),trial:trials.find(t=>t.index===options[ix].index)}
   }catch(err){Pclose();if(!valid())return null}
  }
- let best=null,trial=null;for(let t of trials){let q=PphysEval(mutateEvents(cur,{selected:t.sel,r:rad,pass},t.amp),cur.sd);if(q.loss<cur.loss-1e-6&&(!best||q.loss<best.loss)){best=q;trial=t}}
+ let best=null,trial=null;for(let t of trials){let q=PphysEval(mutateEvents(cur,{selected:t.sel,r:rad,pass},t.amp),cur.sd,cur.profile,cur.ambient);if(q.loss<cur.loss-epsilon&&(!best||q.loss<best.loss)){best=q;trial=t}}
  return best?{candidate:best,trial}:null
+ }finally{PphysicalSeconds+=(performance.now()-t0)/1000}
 }
-async function Prefine(e,fine,tick,valid,extra=0){
- let cont=!!e.physModel,d=cont?e.d:Float32Array.from(e.raw||e.d),psun=cont?e.physModel.psun:(()=>{let q=Math.hypot(...sun);return sun.map(v=>v/q)})(),cur=null;
+async function Pcontinuous(tick,valid,options,key){
+ if(Ptarget)await Pinit(Ptarget,N);
+ if(!valid())return;
+ let epoch=best.refinement?.epoch||0,epochs=0,held=0,w=Math.max(N,...PFULL.keys()),pixels=PfullAt(w)||Ptarget,
+     stats=best.refinement?.schedule?.map(x=>x.slice())||Array.from({length:5},()=>[0,0]);
+ // Allocate repeat work using measured verified improvement per second. Every
+ // radius band receives exploratory trials before favoring a productive band.
+ function choose(){let fresh=stats.findIndex(x=>!x[0]);if(fresh>=0)return fresh;let t=stats.reduce((v,x)=>v+x[0],0),mx=Math.max(1e-7,...stats.map(x=>x[1]/x[0])),ix=0,top=-Infinity;
+  for(let i=0;i<stats.length;i++){let v=stats[i][1]/stats[i][0]+mx*Math.sqrt(2*Math.log(t)/stats[i][0]);if(v>top){top=v;ix=i}}return ix
+ }
+ let score=await Pfull(best,w,pixels,1);
+ // Never trade a lower-resolution objective improvement for a worse verified image.
+ while(valid()&&epochs<(options.maxEpochs??Infinity)){
+  if(score.stats?.peak<=1&&score.within1Fraction>=.999999){PphysSend({I:best.I,p:best.p,loss:best.refinement?.loss??best.p.rgb},'Converged: every valid source pixel within one level');break}
+  epoch++;epochs++;let band=choose(),before=score.rgb,began=performance.now(),committed=false;
+  // Do not keep a separate render-worker pool while exploring candidate geometry.
+  PdropRender();
+  let candidate=await Prefine(best,null,tick,valid,options.epochSteps??6,epoch,band);
+  if(!valid()||!candidate)break;
+  let changed=candidate.d!==best.d||candidate.physModel.phaseProfile!==best.physModel.phaseProfile||candidate.physModel.ambientProfile!==best.physModel.ambientProfile;
+  if(changed){
+   let verified=await Pfull(candidate,w,pixels,1);
+   if(!valid())break;
+   if(verified.backend!==score.backend){PdropRender();score=await Pfull(best,w,pixels,1);PdropRender();verified=await Pfull(candidate,w,pixels,1);if(!valid())break}
+   let good=verified.rgb<score.rgb-1e-8||(Math.abs(verified.rgb-score.rgb)<=1e-8&&verified.within1Fraction>score.within1Fraction);
+   if(good){best=candidate;score=verified;held=0;committed=true}
+   else{held++;PdropRender()}
+  }else held++;
+  stats[band][0]++;stats[band][1]+=Math.max(0,before-score.rgb)/Math.max(.001,(performance.now()-began)/1000);best.refinement={...best.refinement,epoch,schedule:stats.map(x=>x.slice())};
+  PphysSend({I:best.I,p:best.p,loss:best.refinement?.loss??best.p.rgb},'Continuous epoch '+epoch+' · scale '+(band+1)+'/5 · '+(held?'retained best, trying another scale':'verified improvement')+' · verified error '+(score.rgb*100).toFixed(4)+'% · '+(score.within1Fraction*100).toFixed(2)+'% within 1 level');
+  if(key&&(committed||epoch%5===0)){PresidentFit={key,value:{best,history}};await Pcache(key,PresidentFit.value)}
+  await tick()
+ }
+}
+async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
+ let cont=!!e.physModel,d=cont?e.d:Float32Array.from(e.raw||e.d),psun=cont?e.physModel.psun:(()=>{let q=Math.hypot(...sun);return sun.map(v=>v/q)})(),cur=null,profile=cont?(e.physModel.phaseProfile||0):0,ambient=cont?(e.physModel.ambientProfile||0):0;
  let fl=Array.isArray(fine)?fine:fine?[fine]:[],levels=cont?[[N,null]]:[[N,null],...fl.filter(q=>q.n>N).map(q=>[q.n,q.pixels])];
  for(let li=0;li<levels.length;li++){let [lv,px]=levels[li];
   if(lv!==N){let old=N;d=PlinearLift(cur?cur.d:d,old,lv);await Pinit(px,lv);cur=null}
   if(!psun){let b=null;for(let c of [[.6,.6,-.5],[.75,.55,-.2],[.5,.75,-.45],[.7,.4,-.6],[.35,.8,-.5],[.8,.35,-.3],[.55,.5,.25],[.2,.9,-.4],[-.6,.6,-.5],[-.75,.55,-.2],[-.35,.8,-.5],[-.55,.5,.25]]){await tick();if(!valid())return null;let q=Math.hypot(...c),sd=c.map(v=>v/q),r=PphysEval(d,sd);if(!b||r.loss<b.loss)b=r}cur=b;psun=b.sd}
-  else cur=PphysEval(cur?cur.d:d,psun);
+  else if(cont&&e.refinement?.Z&&e.refinement.qref){let m=e.physModel;cur={...e.refinement,d:e.d,ts:m.ts,tu:m.tu,td:m.td,sv:m.sv,C:e.C,I:e.I,p:e.p,sd:psun,bg:m.bg,profile,ambient}}
+  else cur=PphysEval(cur?cur.d:d,psun,profile,ambient);
+  // In continuing epochs, try the CodePen's broad forward/backscatter and rim-light phase
+  // as geometry-independent physical hypotheses. The full verification gate decides.
+  if(epoch&&epoch%3===1){let alt=[0,.5,1][Math.floor(epoch/3)%3];if(alt===profile)alt=profile===0?1:0;let q=PphysEval(cur.d,psun,alt,ambient);if(q.loss<cur.loss-1e-8){cur=q;profile=alt;PphysSend(cur,'Accepted alternative scattering and silver-lining hypothesis')}}
+  if(epoch&&epoch%3===2){let alt=[0,.25,.55][Math.floor(epoch/3)%3];if(alt===ambient)alt=ambient===0?.55:0;let q=PphysEval(cur.d,psun,profile,alt);if(q.loss<cur.loss-1e-8){cur=q;ambient=alt;PphysSend(cur,'Accepted directional skylight hypothesis')}}
+  if(epoch&&epoch%4===2){let q=PphysEval(PmicroSurface(cur.d,epoch),psun,profile,ambient);if(q.loss<cur.loss-1e-8){cur=q;PphysSend(cur,'Accepted volumetric micro-erosion and condensation detail')}}
   PphysSend(cur,'Physical light transport · sun from above the horizon');
   let iters=extra||(li===0?8:10),misses=0;
   for(let it=0;it<iters;it++){await tick();if(!valid())return null;
-   let hi=[3.2,1.6,1.0][Math.min(2,li)],lo=[1.1,.75,.5][Math.min(2,li)],rad=Math.max(.9,(N/96)*hi*Math.pow(lo/hi,it/Math.max(1,iters-1))),S=PphysSites(cur,rad,Math.round(N*1.1)),win=null;
-   let winSel=null,winAmp=0,trials=[[S.sil,.9],[S.add,.8],[S.carve,.8],[S.addFlip,.8],[S.carveFlip,.8]].map(([sel,amp],index)=>({sel,amp,index})).filter(t=>t.sel.length),trial=await PphysicalTrial(cur,trials,rad,it+li*31,valid);if(!valid())return null;if(trial){win=trial.candidate;winSel=trial.trial.sel;winAmp=trial.trial.amp}
-   if(win){cur=win;misses=0;if(winSel!==S.sil){let hs=PspreadSites(cur,winSel,rad,it+li*31);if(hs.length){let q=PphysEval(mutateEvents(cur,{selected:hs,r:rad,pass:it+li*31+7},winAmp),psun);if(q.loss<=cur.loss+2e-4){cur=q;PphysSend(cur,`Same-scale detail on hidden sides · ${hs.length} caps`)}}}}else misses++;
+   let hi=epoch?[1.25,2.5,.8,3.5,1.6][band]:[3.2,1.6,1.0][Math.min(2,li)],lo=epoch?Math.max(.4,hi*.30):[1.1,.75,.5][Math.min(2,li)],
+    rad=Math.max(.9,(N/96)*hi*Math.pow(lo/hi,it/Math.max(1,iters-1))),pass=it+li*31+epoch*997,S=PphysSites(cur,rad,Math.round(N*(epoch?[.65,1.1,1.8][(epoch+it)%3]:1.1)),epoch?epoch+it:0),win=null;
+   let amp=epoch?[.8,.6,1,.38,.92][(epoch+it)%5]:.8,winSel=null,winAmp=0,
+    proposals=[[S.sil,epoch?Math.min(1,amp+.1):.9],[S.add,amp],[S.carve,amp],[S.addFlip,amp],[S.carveFlip,amp]];
+   if(epoch&&S.add.length&&S.carve.length)proposals.push([[...S.add.slice(0,Math.ceil(S.add.length/2)),...S.carve.slice(0,Math.ceil(S.carve.length/2))],amp]);
+   let trials=proposals.map(([sel,amp],index)=>({sel,amp,index})).filter(t=>t.sel.length),trial=await PphysicalTrial(cur,trials,rad,pass,valid,epoch?1e-8:1e-6);if(!valid())return null;if(trial){win=trial.candidate;winSel=trial.trial.sel;winAmp=trial.trial.amp}
+   if(win){cur=win;misses=0;if(winSel!==S.sil){let hs=PspreadSites(cur,winSel,rad,pass);if(hs.length){let q=PphysEval(mutateEvents(cur,{selected:hs,r:rad,pass:pass+7},winAmp),psun,cur.profile,cur.ambient);if(q.loss<=cur.loss+(epoch?1e-8:2e-4)){cur=q;PphysSend(cur,`Same-scale detail on hidden sides · ${hs.length} caps`)}}}}else misses++;
    PphysSend(cur,`Physical geometry refinement ${it+1}/${iters} · ${rad.toFixed(1)}-voxel caps · ${win?'improved':'held'}`);
    if(misses>=4&&it>iters*.6)break;
   }
  }
- let model={phys:true,n:N,d:cur.d.map(v=>v/cur.qref),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.C,bg:cur.bg,psun,gain:3.2*N/55};
- return {...Psmall(e),d:cur.d,raw:cur.d,C:cur.C,I:cur.I,p:cur.p,physModel:model}
+ if(cont&&cur.d===e.d&&(cur.profile||0)===(e.physModel.phaseProfile||0)&&(cur.ambient||0)===(e.physModel.ambientProfile||0))return e;
+ let model={phys:true,n:N,d:cur.d.map(v=>v/cur.qref),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.C,bg:cur.bg,psun,gain:3.2*N/55,phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0};
+ return {...Psmall(e),d:cur.d,raw:cur.d,C:cur.C,I:cur.I,p:cur.p,physModel:model,refinement:{qref:cur.qref,loss:cur.loss,Z:cur.Z,epoch:epoch||e.refinement?.epoch||0}}
 }
 // Single physical renderer for every view, including the original one.
 // Sparse brick map is conservative for trilinear interpolation: every nonzero
@@ -1330,7 +1419,7 @@ function Pbounds(e){
 function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
  const n=e.n,nn=n*n,center=(n-1)/2,scale=fitFrame?n/w:n*1.45/w,dz=.4,ds=55/n*dz,P=e.Cp,A=az*Math.PI/180,V=el*Math.PI/180,
  f=[Math.sin(A)*Math.cos(V),-Math.sin(V),Math.cos(A)*Math.cos(V)],r=[Math.cos(A),0,-Math.sin(A)],u=[Math.sin(A)*Math.sin(V),Math.cos(V),Math.cos(A)*Math.sin(V)],
- ps=e.psun,sq=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/sq),m={qref:1,gain:e.gain},out=asFloat?new Float32Array((y1-y0)*w*4):new Uint8ClampedArray((y1-y0)*w*4),bounds=Pbounds(e),D=e.d,TS=e.ts,SV=e.sv||e.tu,TD=e.td;
+ ps=e.psun,sq=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/sq,e.phaseProfile||0),m={qref:1,gain:e.gain},out=asFloat?new Float32Array((y1-y0)*w*4):new Uint8ClampedArray((y1-y0)*w*4),bounds=Pbounds(e),D=e.d,TS=e.ts,SV=e.sv||e.tu,TD=e.td;
  const phase=oc.map(([a,b,h])=>[a*h,b]),[p0,p1,p2,p3]=phase,inv=f.map(v=>1/v);
  for(let y=y0;y<y1;y++)for(let x=0;x<w;x++){
   let px=(x+.5-w/2)*scale,py=(y+.5-w/2)*scale,ox=center+px*r[0]+py*u[0],oy=center+px*r[1]+py*u[1],oz=center+px*r[2]+py*u[2],tr=1,R=0,G=0,B=0,t0=-Infinity,t1=Infinity,b0=-Infinity,b1=Infinity,ok=!bounds.empty,orig=[ox,oy,oz];
@@ -1423,7 +1512,7 @@ function PgpuSetup(e){
 function PgpuDraw(g,az,el,w,fitFrame,geometry){
  let {gl,loc,e}=g;if(gl.isContextLost())throw Error('GPU context lost');
  if(g.w!==w){gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,g.outtex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,w,w,0,gl.RGBA,gl.FLOAT,null);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,g.outtex,0);if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('GPU framebuffer unavailable');g.w=w}
- let A=az*Math.PI/180,V=el*Math.PI/180,ca=Math.cos(A),sa=Math.sin(A),cv=Math.cos(V),sv=Math.sin(V),f=[sa*cv,-sv,ca*cv],r=[ca,0,-sa],u=[sa*sv,cv,ca*sv],ps=e.psun,q=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/q);
+ let A=az*Math.PI/180,V=el*Math.PI/180,ca=Math.cos(A),sa=Math.sin(A),cv=Math.cos(V),sv=Math.sin(V),f=[sa*cv,-sv,ca*cv],r=[ca,0,-sa],u=[sa*sv,cv,ca*sv],ps=e.psun,q=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/q,e.phaseProfile||0);
  gl.uniform1f(loc.w,w);gl.uniform1f(loc.scale,(fitFrame?1:1.45)*e.n/w);gl.uniform3fv(loc.f,f);gl.uniform3fv(loc.r,r);gl.uniform3fv(loc.u,u);gl.uniform4fv(loc.phase,oc.map(([a,b,h])=>a*h));gl.uniform4fv(loc.atten,oc.map(o=>o[1]));gl.uniform1i(loc.shape,+!!geometry);gl.viewport(0,0,w,w);gl.drawArrays(gl.TRIANGLES,0,3);
  let out=new Float32Array(w*w*4);gl.readPixels(0,0,w,w,gl.RGBA,gl.FLOAT,out);if(gl.getError()!==gl.NO_ERROR)throw Error('GPU readback failed');return out;
 }
@@ -1496,13 +1585,13 @@ function PfullAt(n){let f=PFULL.get(n);if(f)return f;let k=[...PFULL.keys()].fil
 function PsetTF(){if(PTFn===N&&PTF)return true;let f=PfullAt(N);if(!f)return false;PTF=new Float32Array(N*N*4);PWV=new Float32Array(N*N);for(let p=0;p<N*N;p++){PWV[p]=f[p*4+3]/255;for(let c=0;c<3;c++)PTF[p*4+c]=lin(f[p*4+c]/255)}PTFn=N;return true}
 const Ppoly=(u,v)=>[1,u,v,u*u,u*v,v*v];
 function PphysSolve(F){
- PsetTF();let n=N,np=n*n,K=10,A=Array.from({length:K},()=>new Float64Array(K)),R=[0,1,2].map(()=>new Float64Array(K)),b=new Float64Array(K);
+ PsetTF();let n=N,np=n*n,K=PTRANS?4:10,A=Array.from({length:K},()=>new Float64Array(K)),R=[0,1,2].map(()=>new Float64Array(K)),b=new Float64Array(K);
  for(let p=0;p<np;p++){let w=PWV[p];if(w<=0)continue;let x=p%n,y=p/n|0,al=F[p*4+3],pl=Ppoly((x+.5)/n-.5,(y+.5)/n-.5);
-  b[0]=F[p*4];b[1]=F[p*4+1];b[2]=F[p*4+2];b[3]=al;for(let k=0;k<6;k++)b[4+k]=(1-al)*pl[k];
-  for(let i=0;i<K;i++){if(b[i]===0)continue;for(let j=0;j<K;j++)A[i][j]+=w*b[i]*b[j];for(let c=0;c<3;c++)R[c][i]+=w*b[i]*PTF[p*4+c]}}
- for(let i=0;i<K;i++)A[i][i]+=1e-6*(1+A[i][i]);
- let X=[0,1,2].map(c=>{let x=new Float64Array(K);x[4]=PTRANS?0:R[c][4]/Math.max(1e-9,A[4][4]);for(let it=0;it<300;it++)for(let i=0;i<K;i++){let g=-R[c][i];for(let j=0;j<K;j++)g+=A[i][j]*x[j];let v=x[i]-g/Math.max(1e-12,A[i][i]);x[i]=i<4?Math.max(0,v):PTRANS?0:v}return x});
- let C=[],bg=[];for(let c=0;c<3;c++){for(let i=0;i<4;i++)C.push(X[c][i]);bg.push(Array.from(X[c].slice(4)))}
+  b[0]=F[p*4];b[1]=F[p*4+1];b[2]=F[p*4+2];b[3]=al;if(!PTRANS)for(let k=0;k<6;k++)b[4+k]=(1-al)*pl[k];
+  for(let i=0;i<K;i++){if(b[i]===0)continue;for(let j=i;j<K;j++)A[i][j]+=w*b[i]*b[j];for(let c=0;c<3;c++)R[c][i]+=w*b[i]*PTF[p*4+c]}}
+ for(let i=0;i<K;i++){for(let j=0;j<i;j++)A[i][j]=A[j][i];A[i][i]+=1e-6*(1+A[i][i])}
+ let X=[0,1,2].map(c=>{let x=new Float64Array(K);if(!PTRANS)x[4]=R[c][4]/Math.max(1e-9,A[4][4]);for(let it=0;it<300;it++)for(let i=0;i<K;i++){let g=-R[c][i];for(let j=0;j<K;j++)g+=A[i][j]*x[j];let v=x[i]-g/Math.max(1e-12,A[i][i]);x[i]=i<4?Math.max(0,v):PTRANS?0:v}return x});
+ let C=[],bg=[];for(let c=0;c<3;c++){for(let i=0;i<4;i++)C.push(X[c][i]);bg.push(PTRANS?[0,0,0,0,0,0]:Array.from(X[c].slice(4)))}
  let I=new Float32Array(np*4),se=0,wn=0,eg=0,en=0;
  for(let p=0;p<np;p++){let x=p%n,y=p/n|0,al=F[p*4+3],pl=Ppoly((x+.5)/n-.5,(y+.5)/n-.5);for(let c=0;c<3;c++){let v=C[c*4]*F[p*4]+C[c*4+1]*F[p*4+1]+C[c*4+2]*F[p*4+2]+C[c*4+3]*al,bv=0;for(let k=0;k<6;k++)bv+=bg[c][k]*pl[k];I[p*4+c]=clamp(v+(1-al)*bv);if(PWV[p]>0){se+=(I[p*4+c]-PTF[p*4+c])**2;wn++}}I[p*4+3]=al}
  const L=(a,p)=>.2126*a[p*4]+.7152*a[p*4+1]+.0722*a[p*4+2];
@@ -1586,7 +1675,7 @@ function Pmesh(f,m,size){
  let n=f.n,d=f.d,iso=.5,cell=new Int32Array((n-1)**3).fill(-1),P=[],N=[],Cl=[],I=[],c=(n-1)/2,s=size/n;
  const at=(x,y,z)=>d[(z*n+y)*n+x],ci=(x,y,z)=>(z*(n-1)+y)*(n-1)+x;
  const grad=(x,y,z)=>{let X=clamp(Math.round(x),1,n-2),Y=clamp(Math.round(y),1,n-2),Z=clamp(Math.round(z),1,n-2);return [at(X+1,Y,Z)-at(X-1,Y,Z),at(X,Y+1,Z)-at(X,Y-1,Z),at(X,Y,Z+1)-at(X,Y,Z-1)]};
- let ps=m.psun,sq=Math.hypot(...ps),C=m.Cp,oc=Poctaves(0),corners=new Float32Array(8),edges=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+ let ps=m.psun,sq=Math.hypot(...ps),C=m.Cp,oc=Poctaves(0,m.phaseProfile||0),corners=new Float32Array(8),edges=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
  for(let z=0;z<n-1;z++)for(let y=0;y<n-1;y++)for(let x=0;x<n-1;x++){let vx=0,vy=0,vz=0,k=0,ins=0;
   for(let q=0;q<8;q++){let v=at(x+(q&1),y+(q>>1&1),z+(q>>2));corners[q]=v;if(v>iso)ins++}if(ins===0||ins===8)continue;
   for(let [a,b] of edges){let va=corners[a],vb=corners[b];if((va>iso)===(vb>iso))continue;let t=(iso-va)/(vb-va),ax=a&1,ay=a>>1&1,az=a>>2;vx+=x+ax+t*((b&1)-ax);vy+=y+ay+t*((b>>1&1)-ay);vz+=z+az+t*((b>>2)-az);k++}
@@ -1633,7 +1722,7 @@ async function PgamePack(opt={}){
  say('Rendering preview…');let fw=512;add('preview/cloud_front.png',await Ppng(fw,fw,Prgba(PgpuRender(m,0,0,fw,false,false)||PphysRows(m,0,0,fw,0,fw,true,false,false),fw)));
  let q=Math.hypot(...m.psun),sd=m.psun.map(v=>v/q),meta={format:'image-2-3d-cloud-pack-1',resolution:[n,n,n],axes:'right-handed: +X right, +Y up, +Z toward original camera',worldSizeMeters:size,voxelSizeMeters:size/n,
   density:{meaning:'droplet extinction, normalized',opticalDepthPerVoxelAtDensity1:3.2,extinctionPerMeterAtDensity1:3.2/(size/n)},
-  lighting:{sunDirectionOfTravel:[sd[0],-sd[1],sd[2]],sunElevationDeg:Math.asin(clamp(sd[1],-1,1))*180/Math.PI,phaseFunction:{type:'Henyey-Greenstein, multiple-scattering octaves',g:PG,octaves:Poctaves(0).map((o,i)=>({energy:Math.pow(.55,i),extinctionScale:Math.pow(.32,i),g:PG*Math.pow(.5,i)}))},
+  lighting:{sunDirectionOfTravel:[sd[0],-sd[1],sd[2]],sunElevationDeg:Math.asin(clamp(sd[1],-1,1))*180/Math.PI,phaseFunction:{type:'Henyey-Greenstein, multiple-scattering octaves',g:PG,profile:m.phaseProfile||0,forwardBlend:{g:.52,weight:.30*(m.phaseProfile||0)},silverLining:{power:8,strength:.35*(m.phaseProfile||0)},backwardBlend:{g:-.18,weight:.22*(m.phaseProfile||0)},skyZenithWeight:m.ambientProfile||0,octaves:Poctaves(0,m.phaseProfile||0).map((o,i)=>({energy:Math.pow(.55,i),extinctionScale:Math.pow(.32,i),g:PG*Math.pow(.5,i)}))},
    measuredLightColorsLinear:{sun:[m.Cp[0],m.Cp[4],m.Cp[8]],skyDome:[m.Cp[1],m.Cp[5],m.Cp[9]],ground:[m.Cp[2],m.Cp[6],m.Cp[10]],aerialPerspective:[m.Cp[3],m.Cp[7],m.Cp[11]]},ambientDiffusionExtinctionScale:PKAMB},
   atlases:{slicesAlong:'Z (0 = farthest from camera)',tilesPerRow:A.cols,rows:A.rows,tileSize:n,lightingChannels:{R:'sun transmittance',G:'sky-dome visibility',B:'ground visibility',A:'density'}},
   mesh:{iso:.5,vertices:me.P.length/3,triangles:me.I.length/3,vertexColors:'baked physical radiance, linear'}};
@@ -1666,7 +1755,10 @@ cloud_params.json                Sun direction, measured light colours, phase fu
 
 Rendering the volume: extinction sigma = 3.2 * density / voxel_size. Light with the sun colour
 times a Henyey-Greenstein phase (g = 0.85) multiple-scattering sum, plus sky colour * sky_visibility
-and ground colour * ground visibility (values in cloud_params.json).
+and ground colour * ground visibility (values in cloud_params.json). A nonzero phase
+profile blends the direct octave with a broader forward lobe, adds a forward
+rim term and blends the last octave with a backward lobe. See phaseFunction.
+The exported sky-visibility field already contains fitted directional weighting.
 The hidden sides are a physically plausible reconstruction, not a measurement.
 
 Blender quick start: Add > Volume > Import OpenVDB, rotate X +90 deg, material Principled Volume
@@ -1691,7 +1783,7 @@ async function zip(files){
  let cs=cd.reduce((a,b)=>a+b.length,0),end=new DataView(new ArrayBuffer(22));end.setUint32(0,0x06054b50,true);end.setUint16(8,files.length,true);end.setUint16(10,files.length,true);end.setUint32(12,cs,true);end.setUint32(16,off,true);
  return new Blob([...parts,...cd,new Uint8Array(end.buffer)],{type:'application/zip'})
 }
-onmessage=async ev=>{try{let a=ev.data;if(a.Pjob){try{let p=await Phandle(a);postMessage({id:a.id,value:p.value},p.transfer||[])}catch(e){postMessage({id:a.id,error:String(e.stack||e)})}return;}if(a.type==='fit'){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;if(a.full)PFULL.set(a.n,a.full);for(let q of (a.options?.fine||[]))if(q.full)PFULL.set(q.n,q.full);await Pfit(a.pixels,a.n,a.rounds,false,a.options||{})}else if(a.type==='refine'&&best)await Pfit(null,N,a.rounds,true,a.options||{});else if(a.type==='stop'){stopped=true;serial++;if(best)postMessage({type:'done',history,n:N,metrics:history.at(-1)});else postMessage({type:'stopped'})}else if(a.type==='full'&&best){if(a.full)PFULL.set(a.w,a.full);let e=best;let job=PrenderQueue.then(()=>Pfull(e,a.w,a.pixels));PrenderQueue=job.catch(()=>{});let m=await job,copies=new Map(),out={};for(let [k,v] of Object.entries(m)){if(ArrayBuffer.isView(v)){if(!copies.has(v))copies.set(v,v.slice());out[k]=copies.get(v)}else out[k]=v}postMessage({type:'full',...out},Ptransfer(out))}else if(a.type==='view'&&best){let e=best,job=PrenderQueue.then(()=>Pview(e,a.az,a.el,a.w,a.geometry,a.physicalOnly));PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'view',pixels,w:a.w,token:a.token},[pixels.buffer])}else if(a.type==='audit'&&best){let angles=[];for(let el of [-45,0,45])for(let az=0;az<360;az+=45)angles.push([az,el]);angles.push([0,90],[0,-90],[22.5,22.5],[112.5,22.5],[202.5,-22.5],[292.5,-22.5]);for(let i=0;i<angles.length;i++){let [az,el]=angles[i],e=best,job=PrenderQueue.then(()=>Pview(e,az,el,a.w,a.geometry,a.physicalOnly));PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'audit',pixels,w:a.w,i,az,el},[pixels.buffer]);await new Promise(r=>setTimeout(r,0))}postMessage({type:'auditDone'})}else if(a.type==='gamepack'&&best){let files=await PgamePack(a.opts||{}),blob=await zip(files);postMessage({type:'gamepack',blob,manifest:files.map(f=>[f.name,f.data.length])})}else if(a.type==='export'&&best){let d=Uint8Array.from(best.raw||best.d,v=>Math.round(v*255));postMessage({type:'export',density:d,calibration:PrenderMap?.map,calibrationWidth:PrenderMap?.w,billows:best.form,roughness:best.rough,n:N,sun,coef:best.C,history,physicsMode:best.physicsMode,microStrength:best.microStrength,extinctionScale:best.extinctionScale})}}catch(e){postMessage({type:'error',error:String(e.stack||e)})}};
+onmessage=async ev=>{try{let a=ev.data;if(a.Pjob){try{let p=await Phandle(a);postMessage({id:a.id,value:p.value},p.transfer||[])}catch(e){postMessage({id:a.id,error:String(e.stack||e)})}return;}if(a.type==='fit'){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;if(a.full)PFULL.set(a.n,a.full);for(let q of (a.options?.fine||[]))if(q.full)PFULL.set(q.n,q.full);await Pfit(a.pixels,a.n,a.rounds,false,a.options||{})}else if(a.type==='refine'&&best)await Pfit(null,N,a.rounds,true,a.options||{});else if(a.type==='stop'){stopped=true;serial++;if(!Pactive)postMessage({type:'stopped'})}else if(a.type==='full'&&best){if(a.full)PFULL.set(a.w,a.full);let e=best;let job=PrenderQueue.then(()=>Pfull(e,a.w,a.pixels));PrenderQueue=job.catch(()=>{});let m=await job,copies=new Map(),out={};for(let [k,v] of Object.entries(m)){if(ArrayBuffer.isView(v)){if(!copies.has(v))copies.set(v,v.slice());out[k]=copies.get(v)}else out[k]=v}postMessage({type:'full',...out},Ptransfer(out))}else if(a.type==='view'&&best){let e=best,job=PrenderQueue.then(()=>Pview(e,a.az,a.el,a.w,a.geometry,a.physicalOnly));PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'view',pixels,w:a.w,token:a.token},[pixels.buffer])}else if(a.type==='audit'&&best){let angles=[];for(let el of [-45,0,45])for(let az=0;az<360;az+=45)angles.push([az,el]);angles.push([0,90],[0,-90],[22.5,22.5],[112.5,22.5],[202.5,-22.5],[292.5,-22.5]);for(let i=0;i<angles.length;i++){let [az,el]=angles[i],e=best,job=PrenderQueue.then(()=>Pview(e,az,el,a.w,a.geometry,a.physicalOnly));PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'audit',pixels,w:a.w,i,az,el},[pixels.buffer]);await new Promise(r=>setTimeout(r,0))}postMessage({type:'auditDone'})}else if(a.type==='gamepack'&&best){let files=await PgamePack(a.opts||{}),blob=await zip(files);postMessage({type:'gamepack',blob,manifest:files.map(f=>[f.name,f.data.length])})}else if(a.type==='export'&&best){let d=Uint8Array.from(best.raw||best.d,v=>Math.round(v*255));postMessage({type:'export',density:d,calibration:PrenderMap?.map,calibrationWidth:PrenderMap?.w,billows:best.form,roughness:best.rough,n:N,sun,coef:best.C,history,physicsMode:best.physicsMode,microStrength:best.microStrength,extinctionScale:best.extinctionScale})}}catch(e){postMessage({type:'error',error:String(e.stack||e)})}};
 </script><script>
 const $=id=>document.getElementById(id), worker=new Worker(URL.createObjectURL(new Blob([$ ('engine').textContent],{type:'application/javascript'})));let image=null,target=null,latest=null,busy=false,ready=false,az=0,el=0,token=0,history=[],size=96,filename='',runStart=0,drag=null;
 const lin=x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4;
@@ -1746,15 +1838,19 @@ function segment(n,fullOnly=false){const cv=document.createElement('canvas');cv.
 function displayTarget(){put($('target'),target.full.map((v,i)=>i%4===3?255:v),size)}
 $('file').onchange=async()=>{let f=$('file').files[0];if(!f)return;try{image=await createImageBitmap(f);filename=f.name;ready=false;size=+$('quality').value;target=segment(size);displayTarget();$('status').textContent=`Loaded ${filename} · ${target.mode} segmentation. Ready to fit.`;setBusy(false)}catch(e){$('status').textContent=e.message;image=null;setBusy(false)}};
 for(let id of ['quality','bg'])$(id).onchange=()=>{if(image&&!busy){try{size=+$('quality').value;target=segment(size);displayTarget();ready=false;setBusy(false);$('status').textContent='Ready to fit.'}catch(e){$('status').textContent=e.message}}};
-$('fit').onclick=()=>{try{size=+$('quality').value;target=target||segment(size);displayTarget();ready=false;history=[];$('highscore').textContent='Fitting rounded geometry; repeat inputs may reuse the locally cached model.';setBusy(true);runStart=performance.now();$('progress').value=0;$('status').textContent='Building rounded 3D volumes…';let fine=[1.5,2].map(k=>Math.min(192,Math.round(size*k/8)*8)).filter((v,i,a)=>v>size&&a.indexOf(v)===i).map(k=>{let q=segment(k);return {n:k,pixels:q.pixels,full:q.full}});let pixels=target.pixels.slice(),full=target.full.slice();worker.postMessage({type:'fit',transparent:target.mode==='alpha',pixels,full,n:size,rounds:12,options:{fine}},[pixels.buffer,full.buffer,...fine.flatMap(q=>[q.pixels.buffer,q.full.buffer])])}catch(e){$('status').textContent=e.message;setBusy(false)}};
-$('refine').onclick=()=>{setBusy(true);runStart=performance.now();$('progress').value=0;$('status').textContent='Refining bounded features…';worker.postMessage({type:'refine',rounds:12})};$('stop').onclick=()=>worker.postMessage({type:'stop'});
+$('fit').onclick=()=>{try{stopRequested=false;size=+$('quality').value;target=target||segment(size);displayTarget();ready=false;history=[];$('highscore').textContent='Fitting rounded geometry; repeat inputs may reuse the locally cached model.';setBusy(true);runStart=performance.now();$('progress').value=0;$('status').textContent='Building rounded 3D volumes…';let fine=[1.5,2].map(k=>Math.min(192,Math.round(size*k/8)*8)).filter((v,i,a)=>v>size&&a.indexOf(v)===i).map(k=>{let q=segment(k);return {n:k,pixels:q.pixels,full:q.full}});let pixels=target.pixels.slice(),full=target.full.slice();worker.postMessage({type:'fit',transparent:target.mode==='alpha',pixels,full,n:size,rounds:12,options:{fine}},[pixels.buffer,full.buffer,...fine.flatMap(q=>[q.pixels.buffer,q.full.buffer])])}catch(e){$('status').textContent=e.message;setBusy(false)}};
+let continuous=false,wake=null,stopRequested=false;
+async function keepAwake(){if(!continuous||document.visibilityState!=='visible'||!navigator.wakeLock||wake&&!wake.released)return;try{let w=await navigator.wakeLock.request('screen');if(continuous)wake=w;else await w.release()}catch{}}
+function releaseAwake(){continuous=false;let w=wake;wake=null;if(w&&!w.released)void w.release().catch(()=>{})}
+document.addEventListener('visibilitychange',keepAwake);
+$('refine').onclick=()=>{stopRequested=false;continuous=true;void keepAwake();setBusy(true);runStart=performance.now();$('progress').removeAttribute('value');$('status').textContent='Continuous refinement · Stop to keep the verified best';worker.postMessage({type:'refine',rounds:12})};$('stop').onclick=()=>{stopRequested=true;$('status').textContent='Stopping after the current candidate batch…';$('stop').disabled=true;worker.postMessage({type:'stop'})};
 let viewInFlight=false,viewPending=false,viewRAF=0;function renderView(){if(viewRAF)return;viewRAF=requestAnimationFrame(()=>{viewRAF=0;renderViewNow()})}function renderViewNow(){if(!ready||busy)return;if(viewInFlight){viewPending=true;return}viewInFlight=true;let t=++token;$('viewstatus').textContent=`Rendering azimuth ${az.toFixed(0)}°, elevation ${el.toFixed(0)}°…`;worker.postMessage({type:'view',az,el,w:drag?144:360,geometry:$('geo').value==='geometry',physicalOnly:$('geo').value==='physical',token:t})}
 function encodeBytes(a){let parts=[];for(let i=0;i<a.length;i+=32768)parts.push(String.fromCharCode(...a.subarray(i,i+32768)));return btoa(parts.join(''))}
 // Hosted pages offer files through the host's downloads capability; elsewhere a normal browser download.
 let dlNS;async function download(blob,name){try{if(dlNS===undefined)dlNS=window.claude?.use?await window.claude.use('downloads'):null;if(dlNS){await dlNS.save({filename:name,data:blob});return}}catch(e){if(dlNS){$('packstatus').textContent='Download was not saved: '+(e.message||e);return}}let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 $('save').onclick=()=>$('result').toBlob(b=>download(b,'image-2-3d-cloud-render.png'));$('diagnostics').onclick=()=>download(new Blob([JSON.stringify(window.lastFit||{filename,size,history},null,2)],{type:'application/json'}),'image-2-3d-cloud-fit.json');$('volume').onclick=()=>worker.postMessage({type:'export'});
-worker.onmessage=ev=>{let m=ev.data;if(m.type==='stopped'){ready=false;setBusy(false);$('status').textContent='Stopped';return}if(m.type==='error'){viewInFlight=false;viewPending=false;$('status').textContent=m.error;setBusy(false);return}if(m.type==='progress'){history=m.history;latest=m.metrics;put($('result'),m.pixels,m.n);let err=new Uint8ClampedArray(m.pixels.length);for(let i=0;i<err.length;i+=4){for(let j=0;j<3;j++)err[i+j]=Math.min(255,Math.round(765*Math.abs(lin(m.pixels[i+j]/255)-lin(target.full[i+j]/255))));err[i+3]=255}put($('error'),err,m.n);for(let key of ['rgb','alpha','detail','variation','straight'])$(key).textContent=m.metrics[key].toFixed(4);$('log').textContent=history.map(x=>`${x.label} | objective ${x.objective.toFixed(5)} | RGB ${x.rgb.toFixed(5)}`).join('\n');$('status').textContent=m.label;$('progress').value=Math.min(19,history.length/2);ready=true}else if(m.type==='done'){history=m.history;ready=true;window.lastFit={history,size,filename,seconds:(performance.now()-runStart)/1000,performance:m.performance};$('status').textContent=m.performance?.cacheHit?'Restored matching local fit; verifying source pixels…':'Independently verifying source pixels…';$('progress').value=19;setBusy(true);$('stop').disabled=true;let w=referenceWidth(),high=segment(w,!!m.physical);worker.postMessage({type:'full',w,pixels:high.pixels,full:high.full},[high.pixels.buffer,high.full.buffer])}else if(m.type==='full'){if(!ready)return;put($('target'),m.reference,m.w);put($('result'),m.pixels,m.w);put($('error'),m.error,m.w);$('rgb').textContent=m.rgb.toExponential(3);$('alpha').textContent=m.alpha.toExponential(3);$('highscore').textContent=`Checked at ${m.w}×${m.w}: ${(100*m.within1Fraction).toFixed(1)}% of pixels within 1 level of your photo · average colour error ${(100*m.rgb).toFixed(1)}%. Every view, including this one, comes from the same physical cloud.`;if(window.lastFit)window.lastFit.full={resolution:m.w,rgb:m.rgb,cloudRGB:m.cloudRGB,alpha:m.alpha,exactFraction:m.exactFraction,coreExactFraction:m.coreExactFraction,physicalRGB:m.physicalRGB,seconds:m.seconds,stats:m.stats,backend:m.backend};$('status').textContent=`Fit and verification complete · done in ${Math.round((performance.now()-runStart)/1000)} s`;$('progress').value=20;setBusy(false);renderView()}else if(m.type==='view'){viewInFlight=false;if(m.token===token&&!viewPending&&ready&&!busy){put($('orbit'),m.pixels,m.w);$('viewstatus').textContent=`Azimuth ${az.toFixed(0)}°, elevation ${el.toFixed(0)}° · drag to rotate`}if(viewPending){viewPending=false;renderView()}}else if(m.type==='audit'){let box=document.createElement('div'),l=document.createElement('small'),c=document.createElement('canvas');l.textContent=`${m.az}° / ${m.el}°`;box.append(l,c);$('auditGrid').append(box);put(c,m.pixels,m.w);$('viewstatus').textContent=`Audit ${m.i+1}/30`}else if(m.type==='auditDone'){$('viewstatus').textContent='30-angle audit complete';$('audit').disabled=false;$('fit').disabled=false;$('refine').disabled=false}else if(m.type==='export'){let a=m.density,parts=[];for(let i=0;i<a.length;i+=32768)parts.push(String.fromCharCode(...a.subarray(i,i+32768)));download(new Blob([JSON.stringify({format:'image-2-3d-cloud-density-v1',shape:[m.n,m.n,m.n],order:'z,y,x; x fastest; y down; z toward camera',densityEncoding:'base64 uint8, normalized condensate concentration',billows:m.billows,roughness:m.roughness,geometryNote:'Density is authoritative; billows are the parent scaffold. The optional source-view optical field does not alter geometry.',opticalCalibration:m.calibration?{width:m.calibrationWidth,encoding:'base64 little-endian float32',stride:8,fields:['centerZ','radius','extinctionMultiplier','sourceR','sourceG','sourceB','active','flatFraction'],viewConfidence:'max(0,cos angle to original camera)^5',data:encodeBytes(new Uint8Array(m.calibration.buffer,m.calibration.byteOffset,m.calibration.byteLength))}:null,physicsMode:m.physicsMode,microStrength:m.microStrength,density:btoa(parts.join('')),extinction:55*(m.extinctionScale??1),sun:m.sun,coefficients:m.coef,history:m.history})],{type:'application/json'}),'image-2-3d-cloud-volume.json')}};
-worker.onerror=e=>{$('status').textContent=e.message;setBusy(false)};
+worker.onmessage=ev=>{let m=ev.data;if(m.type==='stopped'){releaseAwake();ready=false;setBusy(false);$('status').textContent='Stopped';return}if(m.type==='error'){releaseAwake();viewInFlight=false;viewPending=false;$('status').textContent=m.error;setBusy(false);return}if(m.type==='progress'){history=m.history;latest=m.metrics;put($('result'),m.pixels,m.n);let err=new Uint8ClampedArray(m.pixels.length);for(let i=0;i<err.length;i+=4){for(let j=0;j<3;j++)err[i+j]=Math.min(255,Math.round(765*Math.abs(lin(m.pixels[i+j]/255)-lin(target.full[i+j]/255))));err[i+3]=255}put($('error'),err,m.n);for(let key of ['rgb','alpha','detail','variation','straight'])$(key).textContent=m.metrics[key].toFixed(4);$('log').textContent=history.map(x=>`${x.label} | objective ${x.objective.toFixed(5)} | RGB ${x.rgb.toFixed(5)}`).join('\n');if(!stopRequested)$('status').textContent=m.label;if(!continuous)$('progress').value=Math.min(19,history.length/2);ready=true}else if(m.type==='done'){releaseAwake();history=m.history;ready=true;window.lastFit={history,size,filename,seconds:(performance.now()-runStart)/1000,performance:m.performance};$('status').textContent=m.performance?.cacheHit?'Restored matching local fit; verifying source pixels…':'Independently verifying source pixels…';$('progress').value=19;setBusy(true);$('stop').disabled=true;let w=referenceWidth(),high=segment(w,!!m.physical);worker.postMessage({type:'full',w,pixels:high.pixels,full:high.full},[high.pixels.buffer,high.full.buffer])}else if(m.type==='full'){if(!ready)return;put($('target'),m.reference,m.w);put($('result'),m.pixels,m.w);put($('error'),m.error,m.w);$('rgb').textContent=m.rgb.toExponential(3);$('alpha').textContent=m.alpha.toExponential(3);$('highscore').textContent=`Checked at ${m.w}×${m.w}: ${(100*m.within1Fraction).toFixed(1)}% of pixels within 1 level of your photo · average colour error ${(100*m.rgb).toFixed(1)}%. Every view, including this one, comes from the same physical cloud.`;if(window.lastFit)window.lastFit.full={resolution:m.w,rgb:m.rgb,cloudRGB:m.cloudRGB,alpha:m.alpha,exactFraction:m.exactFraction,coreExactFraction:m.coreExactFraction,physicalRGB:m.physicalRGB,seconds:m.seconds,stats:m.stats,backend:m.backend};$('status').textContent=`Fit and verification complete · done in ${Math.round((performance.now()-runStart)/1000)} s`;$('progress').value=20;setBusy(false);renderView()}else if(m.type==='view'){viewInFlight=false;if(m.token===token&&!viewPending&&ready&&!busy){put($('orbit'),m.pixels,m.w);$('viewstatus').textContent=`Azimuth ${az.toFixed(0)}°, elevation ${el.toFixed(0)}° · drag to rotate`}if(viewPending){viewPending=false;renderView()}}else if(m.type==='audit'){let box=document.createElement('div'),l=document.createElement('small'),c=document.createElement('canvas');l.textContent=`${m.az}° / ${m.el}°`;box.append(l,c);$('auditGrid').append(box);put(c,m.pixels,m.w);$('viewstatus').textContent=`Audit ${m.i+1}/30`}else if(m.type==='auditDone'){$('viewstatus').textContent='30-angle audit complete';$('audit').disabled=false;$('fit').disabled=false;$('refine').disabled=false}else if(m.type==='export'){let a=m.density,parts=[];for(let i=0;i<a.length;i+=32768)parts.push(String.fromCharCode(...a.subarray(i,i+32768)));download(new Blob([JSON.stringify({format:'image-2-3d-cloud-density-v1',shape:[m.n,m.n,m.n],order:'z,y,x; x fastest; y down; z toward camera',densityEncoding:'base64 uint8, normalized condensate concentration',billows:m.billows,roughness:m.roughness,geometryNote:'Density is authoritative; billows are the parent scaffold. The optional source-view optical field does not alter geometry.',opticalCalibration:m.calibration?{width:m.calibrationWidth,encoding:'base64 little-endian float32',stride:8,fields:['centerZ','radius','extinctionMultiplier','sourceR','sourceG','sourceB','active','flatFraction'],viewConfidence:'max(0,cos angle to original camera)^5',data:encodeBytes(new Uint8Array(m.calibration.buffer,m.calibration.byteOffset,m.calibration.byteLength))}:null,physicsMode:m.physicsMode,microStrength:m.microStrength,density:btoa(parts.join('')),extinction:55*(m.extinctionScale??1),sun:m.sun,coefficients:m.coef,history:m.history})],{type:'application/json'}),'image-2-3d-cloud-volume.json')}};
+worker.onerror=e=>{releaseAwake();$('status').textContent=e.message;setBusy(false)};
 document.querySelectorAll('[data-angle]').forEach(b=>b.onclick=()=>{[az,el]=b.dataset.angle.split(',').map(Number);renderView()});$('geo').onchange=renderView;$('orbit').onpointerdown=e=>{drag=[e.clientX,e.clientY,az,el];$('orbit').setPointerCapture(e.pointerId)};$('orbit').onpointermove=e=>{if(!drag)return;az=drag[2]+(e.clientX-drag[0])*.7;el=Math.max(-90,Math.min(90,drag[3]+(e.clientY-drag[1])*.7));$('viewstatus').textContent=`Azimuth ${az.toFixed(0)}°, elevation ${el.toFixed(0)}°`;renderView()};$('orbit').onpointerup=()=>{drag=null;renderView()};$('orbit').onpointercancel=()=>{drag=null;renderView()};$('audit').onclick=()=>{if(!ready||busy)return;$('auditGrid').replaceChildren();$('audit').disabled=true;$('fit').disabled=true;$('refine').disabled=true;worker.postMessage({type:'audit',w:144,geometry:$('geo').value==='geometry',physicalOnly:$('geo').value==='physical'})};
 
 $('gamepack').onclick=()=>{$('gamepack').disabled=true;$('packstatus').textContent='Preparing export…';worker.postMessage({type:'gamepack',opts:{size:+$('worldsize').value||1000}})};
