@@ -10,8 +10,8 @@ Open `index.html` in a recent Chrome, Edge or Firefox, then:
 
 1. **Load a photo.** Drop in any cloud image: a transparent cutout, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.
 2. **Fit the cloud.** Choose a detail level; first-time fit time depends on hardware and cloud complexity. Exact repeat fits can reuse a local cached model.
-3. **Refine continuously.** After the first fit, select **Refine continuously** to keep exploring physical variants. Stop retains the last independently verified best cloud; reloading the same photo and selecting Fit restores the most recent cached model when local storage is available.
-4. **Look around it.** Drag to orbit, or use the Front/Back/Top/Left/Right/Bottom buttons.
+3. **Refine continuously.** Toggle the checkbox before, during, or after fitting. When enabled, refinement starts automatically once the initial fit is verified. Uncheck it to pause after the current candidate batch; check it again to resume. Stop retains the last independently verified best cloud. The mode preference and latest cached fit can persist locally.
+4. **Look around it.** Select **View current in 3D** at any time during fitting; if no model exists yet, the first available candidate is opened. A separate viewer worker holds a snapshot of the current three-dimensional geometry so you can orbit it while the solver continues. Click again to refresh the snapshot. Early geometry has provisional physical lighting; completed snapshots use fitted lighting. Drag horizontally to rotate in the reversed direction, or use the six view buttons.
 5. **Export for games.** One zip with every format below, plus a README describing how to import each piece.
 
 ![Interface](docs/images/interface.png)
@@ -38,7 +38,7 @@ The front view is fitted to the photo. The hidden sides are a physically plausib
 - The ray marcher conservatively skips empty slabs and bricks without changing the sampling lattice. Interpolation weights are shared across physical fields.
 - A resident WebGL2 3D texture accelerates inspection, validation and exports when float textures, float framebuffers and a numerical CPU-reference check are supported. Otherwise the CPU/WebAssembly implementation remains available.
 - Exact repeat fits are keyed by a SHA-256 digest of the input and settings, held in memory and optionally persisted locally in IndexedDB. Repeated rendered views are cached in a bounded LRU.
-- Worker-owned buffers, transferable results, batched image encodes, requestAnimationFrame, and worker-owned ZIP creation keep rendering and export work off the UI thread. Supported browsers use native CompressionStream for compressible export entries, otherwise store them uncompressed.
+- Worker-owned buffers, transferable results, batched image encodes, requestAnimationFrame, and worker-owned ZIP creation keep rendering and export work off the UI thread. On-demand 3D snapshots move directly from the solver to a dedicated render worker through a MessageChannel; the renderer uses its own volume, GPU context, and cache. Intermediate candidate buffers stay with the solver, and repeated snapshot requests are coalesced. Supported browsers use native CompressionStream for compressible export entries, otherwise store them uncompressed.
 
 ### Benchmarks — December 18, 2026
 
