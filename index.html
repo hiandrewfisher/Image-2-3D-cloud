@@ -786,29 +786,33 @@ const Pstride=8;
 const Psm=x=>{x=clamp(x);return x*x*(3-2*x)};
 function Pprofile(z,center,r,flat=0){let t=Math.abs(z-center)/Math.max(.001,r);return Psm((1-t)/Math.max(.05,1-flat))}
 function PmicroVolume(n,dir){
- let m=n*2,total=m**3,out=new Uint8Array(total),q=Math.hypot(...dir),sx=dir[0]/q,sy=dir[1]/q,sz=dir[2]/q;
- // Three isotropic 3D noise octaves. The gradient along the inferred sun
- // introduces micro-billow highlights and creases on every side.
- const freq=[5.4,2.5,1.2],amps=[.55,.30,.15];
- const fields=freq.map((f,k)=>{let size=Math.ceil(m/f)+3,arr=new Float32Array(size**3);for(let z=0,i=0;z<size;z++)for(let y=0;y<size;y++)for(let x=0;x<size;x++,i++)arr[i]=hash(x,y,z,791+k*41);let ix=new Int16Array(m),u=new Float32Array(m);for(let j=0;j<m;j++){let p=j/f;ix[j]=p|0;u[j]=p-ix[j]}return {size,arr,ix,u}});
+ let m=n*2,total=m**3,out=new Uint8Array(total);
+ // Cauliflower relief: smooth multi-octave noise used as a bump height. Several octaves (each about half the size and weight of the last),
+ // each with its own lattice offset, so there is no single repeated bump size
+ // and no grid alignment. The result is a bump height in [0,1]: it only ever
+ // ADDS condensate (outward bulges), never removes it, so it cannot punch
+ // round pits into the surface. No sun-gradient term: shading comes from
+ // the real lighting of the bulged surface.
+ const freq=[11,5.6,2.9],amps=[.52,.31,.17];
+ const fields=freq.map((f,k)=>{let off=[hash(k,1,2,733)*f,hash(k,3,4,733)*f,hash(k,5,6,733)*f],size=Math.ceil(m/f)+4,arr=new Float32Array(size**3);for(let z=0,i=0;z<size;z++)for(let y=0;y<size;y++)for(let x=0;x<size;x++,i++)arr[i]=hash(x,y,z,791+k*41);const ax=o=>{let ix=new Int16Array(m),u=new Float32Array(m);for(let j=0;j<m;j++){let p=(j+o)/f;ix[j]=p|0;u[j]=Psm(p-ix[j])}return {ix,u}};return {size,arr,X:ax(off[0]),Y:ax(off[1]),Z:ax(off[2])}});
  for(let z=0,i=0;z<m;z++)for(let y=0;y<m;y++)for(let x=0;x<m;x++,i++){
-  let val=0,deriv=0;
-  for(let k=0;k<3;k++){let {size,arr,ix,u}=fields[k],a=ix[x],b=ix[y],c=ix[z],fx=u[x],fy=u[y],fz=u[z],r0=Psm(fx),r1=Psm(fy),r2=Psm(fz),p=(c*size+b)*size+a,pz=p+size*size;
+  let val=0;
+  for(let k=0;k<3;k++){let {size,arr,X,Y,Z}=fields[k],a=X.ix[x],b=Y.ix[y],c=Z.ix[z],r0=X.u[x],r1=Y.u[y],r2=Z.u[z],p=(c*size+b)*size+a,pz=p+size*size;
    let A=arr[p],B=arr[p+1],C=arr[p+size],D=arr[p+size+1],E=arr[pz],F=arr[pz+1],G=arr[pz+size],H=arr[pz+size+1];
-   let ab=A+(B-A)*r0,cd=C+(D-C)*r0,ef=E+(F-E)*r0,gh=G+(H-G)*r0,l=ab+(cd-ab)*r1,h=ef+(gh-ef)*r1;
-   let dx=((B-A)*(1-r1)+(D-C)*r1)*(1-r2)+((F-E)*(1-r1)+(H-G)*r1)*r2,
-       dy=(cd-ab)*(1-r2)+(gh-ef)*r2,dz=h-l;
-   val+=amps[k]*(l+(h-l)*r2);deriv+=amps[k]*(dx*sx+dy*sy+dz*sz);
+   let ab=A+(B-A)*r0,cd=C+(D-C)*r0,ef=E+(F-E)*r0,gh=G+(H-G)*r0,l=ab+(cd-ab)*r1,h=ef+(gh-ef)*r1,nv=l+(h-l)*r2;
+   val+=amps[k]*nv; // hash() is in [-1,1]
   }
-  // Compact contrast; this is a volumetric source perturbation, not RGB texture.
-  let f=.96+.48*val+.42*Math.tanh(1.8*deriv);out[i]=Math.round(255*clamp((f-.35)/1.45));
+  out[i]=Math.round(255*clamp(.5+.85*val));
  }
  return {m,data:out}
 }
-function PmicroAt(e,x,y,z){
- if(!e.micro)return 1;let m=e.micro.m,d=e.micro.data,nn=m*m,X=clamp((x+.5)*2-.5,0,m-1.001),Y=clamp((y+.5)*2-.5,0,m-1.001),Z=clamp((z+.5)*2-.5,0,m-1.001),a=X|0,b=Y|0,c=Z|0,fx=X-a,fy=Y-b,fz=Z-c,p=c*nn+b*m+a,uu=(1-fx)*(1-fy),vv=fx*(1-fy),ww=(1-fx)*fy,xx=fx*fy;
- return .35+1.45/255*(Pbilin(d,p,p+1,p+m,p+m+1,uu,vv,ww,xx)*(1-fz)+Pbilin(d,p+nn,p+nn+1,p+nn+m,p+nn+m+1,uu,vv,ww,xx)*fz)
+function PbumpAt(e,x,y,z){
+ if(!e.micro)return .5;let m=e.micro.m,d=e.micro.data,nn=m*m,X=clamp((x+.5)*2-.5,0,m-1.001),Y=clamp((y+.5)*2-.5,0,m-1.001),Z=clamp((z+.5)*2-.5,0,m-1.001),a=X|0,b=Y|0,c=Z|0,fx=X-a,fy=Y-b,fz=Z-c,p=c*nn+b*m+a,uu=(1-fx)*(1-fy),vv=fx*(1-fy),ww=(1-fx)*fy,xx=fx*fy;
+ return (Pbilin(d,p,p+1,p+m,p+m+1,uu,vv,ww,xx)*(1-fz)+Pbilin(d,p+nn,p+nn+1,p+nn+m,p+nn+m+1,uu,vv,ww,xx)*fz)/255
 }
+// Colour modulation is kept gentle (+/-6%); the visible relief comes from the
+// displaced surface being lit and self-shadowed, not from darkened spots.
+function PmicroAt(e,x,y,z){if(!e.micro)return 1;return .94+.12*PbumpAt(e,x,y,z)}
 // View rays see the full droplet extinction; the stored light fields L/J/K were
 // solved with the much smaller transport extinction (1-g)*sigma (similarity
 // theory, g~0.85-0.9 for cloud droplets). Using the low transport value for the
@@ -831,8 +835,8 @@ function Psamp(e,X,Y,Z){let n=e.n,nn=n*n;if(X<0||Y<0||Z<0||X>=n-1||Y>=n-1||Z>=n-
 // Only the unresolved fine-scale extra optical depth is applied, scaled by (1-g).
 function PfineShadow(e,X,Y,Z,tx,ty,tz){let n=e.n,extra=0,st=.45;for(let k=1;k<=7;k++){let s=k*st,x=X+tx*s,y=Y+ty*s,z=Z+tz*s,d=Psamp(e,x,y,z);if(d<=0)continue;extra+=Pvd3(e,d,x,y,z)*.35-d}return Math.max(0,extra)*55/n*st}
 // Isotropic sub-voxel condensation relief (cauliflower turrets): the micro field
-// displaces the interface itself, identically for every view and for the light path.
-function Pvd3(e,d,X,Y,Z){if(d<=0)return 0;return Pvd(e,d*(.5+.5*PmicroAt(e,X,Y,Z)))}
+// only pushes the interface outward, identically for every view and for the light path.
+function Pvd3(e,d,X,Y,Z){if(d<=0)return 0;return Pvd(e,d*(.92+.55*PbumpAt(e,X,Y,Z)))}
 // ---- Physical cumulus shading for unobserved views ----
 // Sun: optical depth along the true solar path through the full droplet extinction,
 // multiple scattering by Wrenninge octaves (a^i energy, b^i extinction, c^i anisotropy),
