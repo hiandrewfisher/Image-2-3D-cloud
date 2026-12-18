@@ -10,8 +10,9 @@ Open `index.html` in a recent Chrome, Edge or Firefox, then:
 
 1. **Load a photo.** Drop in any cloud image: a transparent cutout, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.
 2. **Fit the cloud.** Choose a detail level; first-time fit time depends on hardware and cloud complexity. Exact repeat fits can reuse a local cached model.
-3. **Look around it.** Drag to orbit, or use the Front/Back/Top/Left/Right/Bottom buttons.
-4. **Export for games.** One zip with every format below, plus a README describing how to import each piece.
+3. **Refine continuously.** After the first fit, select **Refine continuously** to keep exploring physical variants. Stop retains the last independently verified best cloud; reloading the same photo and selecting Fit restores the most recent cached model when local storage is available.
+4. **Look around it.** Drag to orbit, or use the Front/Back/Top/Left/Right/Bottom buttons.
+5. **Export for games.** One zip with every format below, plus a README describing how to import each piece.
 
 ![Interface](docs/images/interface.png)
 
@@ -54,6 +55,18 @@ Same deterministic synthetic cloud, same detail schedule and verification dimens
 Balanced verification RGB RMSE: 0.05995 → 0.05926; fraction within one 8-bit code value: 22.82% → 22.50%. All 1,105,920 fixed-volume rendered floats were identical across the 30-view CPU test. All twelve exported files passed ZIP integrity checks; eleven were byte-identical and the VDB differed only in its generated UUID. Native compression reduced this test pack from 5.33 MB uncompressed to 0.88 MB. Real-browser GPU performance was not measured in this CPU harness. The 1,000× target is reached for identical cached work, not a cold reconstruction.
 
 No new application files or network dependencies are needed. Hidden sides remain inferred from a single image, not measured.
+
+## Continuous physical refinement and reference effects
+
+The continuous solver evaluates bounded geometry and lighting proposals in epochs. It uses five radius bands, chooses later bands by verified improvement per second plus an exploration bonus, and varies amplitude, sub-grid phase and positive/negative mutations. Each epoch is checked against an independent full-resolution physical render. A worse RGB RMSE is rejected; near-exact fraction breaks ties. Stop preserves the last verified checkpoint rather than an unfinished proposal. It continues until stopped or every valid input pixel is within one 8-bit level; the latter is a target, not a guaranteed endpoint. A visible screen wake lock is requested only while continuous refinement is active. Browsers can still freeze or discard background pages; local IndexedDB checkpoints preserve accepted work when available.
+
+Inspired by Andrew Fisher's [hybrid WebGL2 cloud](https://codepen.io/Andrew-Fisher-the-decoder/full/jEBPmON): continuous search independently tests forward/back-scattering with a narrow forward-rim contribution, zenith-weighted directional skylight, and multiscale surface condensation/erosion with sparse fine-density peaks. All accepted variants use the same 3D density, optical fields, solver, orbit renderer, and export. Camera-only tone mapping, vignette, and randomized pixel jitter are deliberately not fitted to the source.
+
+Additional performance tactics: resident worker density snapshots (unchanged bases are not resent), shared-memory snapshots only when cross-origin isolated, phase-specific transmittance lookup tables, a spatial hash for exact greedy refinement-site exclusion, symmetric radiometric normal equations, reduced transparent-background fitting, cooperative worker yielding, and bounded progress history.
+
+### Second-round CPU benchmark
+
+Deterministic synthetic cloud, same 64³ → 96³ → 128³ schedule and 512² verification, Node/V8 worker-thread harness. Cold elapsed time varied between approximately 25.1 and 28.2 s versus 26.6 s on a contemporaneous preceding-version control: no stable end-to-end additional speedup is claimed. The isolated 96³ physical candidate evaluation improved from 132.84 to 109.33 ms (1.21×), exact site exclusion from 6.42 to 4.01 ms (1.60×), and density snapshot traffic from an estimated 382.99 to measured 171.05 MB (55.3% less). The site results matched exactly; candidate objective differed by 2.44e-11. Two verified continuing epochs improved RGB RMSE from 0.0598455 to 0.0566021; the within-one-level fraction changed from 17.87% to 17.49%. Both the directional skylight and micro-surface hypotheses were accepted on that synthetic fixture. An interrupt during the following epoch retained the previous verified result. The supplied photograph was not used for that numeric benchmark.
 
 ## Exports
 
