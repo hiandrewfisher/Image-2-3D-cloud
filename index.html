@@ -386,22 +386,34 @@ function Bseed(n){
  let upper=a.length;BaddDaughters(a,0,upper,.40,8,1281,1.02);
  return a;
 }
+// Cumulus "cauliflower" relief: packed, jittered sphere caps. Each octave keeps
+// the highest cap over each point, so the field is convex domes separated by a
+// connected network of thin creases. Value noise instead makes isolated round
+// dips as often as bumps, which read as evenly sized holes. Returns the
+// zero-mean cap heights (in units of each octave's cell size) summed with
+// per-octave amplitudes amps[k]*cells[k].
+function BdomeField(n,cells,amps,rf,seed){
+ let total=n**3,out=new Float32Array(total),cap=new Float32Array(total);
+ for(let k=0;k<cells.length;k++){
+  let cell=Math.max(1.6,cells[k]),g=Math.ceil(n/cell)+2;cap.fill(0);
+  for(let gz=-1;gz<g;gz++)for(let gy=-1;gy<g;gy++)for(let gx=-1;gx<g;gx++){
+   let s=seed+k*977,cx=(gx+.5+.42*hash(gx,gy,gz,s+1))*cell,cy=(gy+.5+.42*hash(gx,gy,gz,s+2))*cell,cz=(gz+.5+.42*hash(gx,gy,gz,s+3))*cell;
+   let R=cell*rf*(.82+.36*(.5+.5*hash(gx,gy,gz,s+4))),R2=R*R;
+   let x0=Math.max(0,Math.ceil(cx-R)),x1=Math.min(n-1,Math.floor(cx+R)),y0=Math.max(0,Math.ceil(cy-R)),y1=Math.min(n-1,Math.floor(cy+R)),z0=Math.max(0,Math.ceil(cz-R)),z1=Math.min(n-1,Math.floor(cz+R));
+   for(let z=z0;z<=z1;z++){let dz=(z-cz)**2;for(let y=y0;y<=y1;y++){let dyz=dz+(y-cy)**2;if(dyz>=R2)continue;let row=(z*n+y)*n;for(let x=x0;x<=x1;x++){let d2=dyz+(x-cx)**2;if(d2<R2){let h=Math.sqrt(1-d2/R2);if(h>cap[row+x])cap[row+x]=h}}}}
+  }
+  let mean=0;for(let i=0;i<total;i++)mean+=cap[i];mean/=total;
+  let a=amps[k]*cell;for(let i=0;i<total;i++)out[i]+=a*(cap[i]-mean);
+ }
+ return out
+}
 function Bnoise(n){
  if(billowNoiseN===n)return billowNoise;
- billowNoiseN=n;let v=new Float32Array(n**3),c=n/96;
+ billowNoiseN=n;let c=n/96;
  // The *same* isotropic field perturbs all surfaces with a bounded amplitude.
  // It is fixed across optimization iterations, so the gradient cannot paint
  // texture onto one camera-facing side.
- const scales=[Math.max(2.0,6.0*c),Math.max(1.2,2.9*c),Math.max(.85,1.45*c)],weights=[.60,.37,.16];
- for(let k=0;k<scales.length;k++){
-  let {g,ii,tt,size:q}=fastNoiseField(n,scales[k],9021+k),a=weights[k]*Math.max(.65,c);
-  for(let z=0,i=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++,i++){
-   let fx=tt[x],fy=tt[y],fz=tt[z],o=(ii[z]*q+ii[y])*q+ii[x],o2=o+q*q;
-   let z0=(g[o]*(1-fx)+g[o+1]*fx)*(1-fy)+(g[o+q]*(1-fx)+g[o+q+1]*fx)*fy,z1=(g[o2]*(1-fx)+g[o2+1]*fx)*(1-fy)+(g[o2+q]*(1-fx)+g[o2+q+1]*fx)*fy;
-   v[i]+=a*(z0*(1-fz)+z1*fz);
-  }
- }
- return billowNoise=v;
+ return billowNoise=BdomeField(n,[18, 9, 4.5, 2.3].map(v=>v*c),[0.22, 0.2, 0.18, 0.15],0.85,9021);
 }
 function Bfield(a,rough=1){
  let n=N,nn=n*n,len=n**3,s=new Float32Array(len).fill(-4),owner=new Int32Array(len).fill(-1),weights=new Float32Array(len),liquid=new Float32Array(len),noise=Bnoise(n),width=.86;
@@ -1002,7 +1014,7 @@ let PrenderPool=null,PrenderModel=null,PrenderMap=null,PrenderRevision=0,Prender
 function PdropRender(){PviewCache.clear();Pcanonical=null;PgpuDrop();if(PrenderPool)PrenderPool.forEach(l=>l.close());PrenderPool=null;PrenderModel=PrenderMap=PrenderOwner=null;PrenderRevision++}
 async function PensureRender(e,lanes=Pcount){
  if(PrenderOwner===e&&PrenderModel)return;
- PdropRender();PrenderModel=PmodelForRender(e);PrenderOwner=e;
+ PdropRender();PrenderModel=PmodelForRender(e);if(PrenderModel.phys)PdetailFor(PrenderModel);PrenderOwner=e;
  if(PrenderModel.phys&&PgpuRender(PrenderModel,0,0,32,true,false))return;
  if(typeof Worker==='undefined'||lanes<2)return;
  try{PrenderPool=Array.from({length:lanes},()=>new PLane());await Promise.all(PrenderPool.map(l=>l.ask('render-init',{model:PrenderModel})));}catch(e){PdropRender();PrenderModel=PmodelForRender(best);PrenderOwner=best}
@@ -1599,7 +1611,7 @@ function Pbounds(e){
  let c=PboundsCache.get(e);if(c)return c;
  let n=e.n,nn=n*n,k=8,m=Math.ceil(n/k),grid=new Uint8Array(m**3),lo=[n,n,n],hi=[-1,-1,-1];
  for(let z=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-  if(e.d[z*nn+y*n+x]<.002)continue;
+  if((e.det?Math.max(e.d[z*nn+y*n+x],e.det.S[z*nn+y*n+x]*.5):e.d[z*nn+y*n+x])<.002)continue;
   if(x<lo[0])lo[0]=x;if(x>hi[0])hi[0]=x;if(y<lo[1])lo[1]=y;if(y>hi[1])hi[1]=y;if(z<lo[2])lo[2]=z;if(z>hi[2])hi[2]=z;
   let ax=Math.max(0,(x-1)>>3),bx=Math.min(m-1,(x+1)>>3),ay=Math.max(0,(y-1)>>3),by=Math.min(m-1,(y+1)>>3),az=Math.max(0,(z-1)>>3),bz=Math.min(m-1,(z+1)>>3);
   for(let j=az;j<=bz;j++)for(let i=ay;i<=by;i++)for(let h=ax;h<=bx;h++)grid[(j*m+i)*m+h]=1;
@@ -1607,12 +1619,55 @@ function Pbounds(e){
  for(let i=0;i<3;i++){lo[i]=Math.max(0,lo[i]-1);hi[i]=Math.min(n-1.0001,hi[i]+1)}
  c={lo,hi,grid,m,k,empty:hi.some((v,i)=>v<lo[i])};PboundsCache.set(e,c);return c
 }
+
+// ---- Render-time cumulus detail ("cauliflower") ----
+// The fitted volume cannot hold knobs smaller than a few voxels. At render
+// time a tiling field of packed sphere caps, sampled at three sizes with
+// different rotations, pushes the surface out into convex domes and cuts thin
+// creases between them, within a band around the surface given by a blurred
+// copy of the density. A one-step probe toward the sun darkens creases and
+// the far sides of domes; creases also see less sky. Domes, not pits: the
+// low parts of a sphere-cap field form a connected network of thin creases.
+let PdetTile=null;
+function PdetailTile(){
+ if(PdetTile)return PdetTile;
+ const S=128,C=8,cs=S/C,t=new Float32Array(S*S*S);
+ for(let gz=0;gz<C;gz++)for(let gy=0;gy<C;gy++)for(let gx=0;gx<C;gx++){
+  let cx=(gx+.5+.42*hash(gx,gy,gz,5101))*cs,cy=(gy+.5+.42*hash(gx,gy,gz,5203))*cs,cz=(gz+.5+.42*hash(gx,gy,gz,5307))*cs;
+  let R=cs*.8*(.82+.36*(.5+.5*hash(gx,gy,gz,5409))),R2=R*R,k=Math.ceil(R);
+  for(let dz=-k;dz<=k;dz++){let z=Math.floor(cz)+dz,ez=(z-cz)**2;if(ez>=R2)continue;let wz=((z%S)+S)%S;
+   for(let dy=-k;dy<=k;dy++){let y=Math.floor(cy)+dy,ey=ez+(y-cy)**2;if(ey>=R2)continue;let wy=((y%S)+S)%S,row=(wz*S+wy)*S;
+    for(let dx=-k;dx<=k;dx++){let x=Math.floor(cx)+dx,d2=ey+(x-cx)**2;if(d2>=R2)continue;let wx=((x%S)+S)%S,h=Math.sqrt(1-d2/R2);if(h>t[row+wx])t[row+wx]=h}}}
+ }
+ return PdetTile=t
+}
+// Fixed rotations per octave so the tile's lattice never lines up between sizes.
+const PdetRot=[[.8660,-.5,0,.4330,.75,-.5,.25,.4330,.8660],[.6124,.3536,-.7071,-.5,.8660,0,.6124,.3536,.7071],[.9254,-.1632,.3420,.2962,.8529,-.4300,-.2214,.4959,.8395]];
+function PdetTex(T,x,y,z){
+ const S=128,M=127;let a=Math.floor(x),b=Math.floor(y),c=Math.floor(z),fx=x-a,fy=y-b,fz=z-c;a&=M;b&=M;c&=M;let a1=(a+1)&M,b1=(b+1)&M,c1=(c+1)&M,
+ r0=c*S*S,r1=c1*S*S,y0=b*S,y1=b1*S;
+ return ((T[r0+y0+a]*(1-fx)+T[r0+y0+a1]*fx)*(1-fy)+(T[r0+y1+a]*(1-fx)+T[r0+y1+a1]*fx)*fy)*(1-fz)+((T[r1+y0+a]*(1-fx)+T[r1+y0+a1]*fx)*(1-fy)+(T[r1+y1+a]*(1-fx)+T[r1+y1+a1]*fx)*fy)*fz
+}
+function PdetField(q,X,Y,Z){
+ let s=0;for(let k=0;k<3;k++){let R=PdetRot[k],f=q.freq[k],x=(R[0]*X+R[1]*Y+R[2]*Z)*f+17.3*k,y=(R[3]*X+R[4]*Y+R[5]*Z)*f+31.7*k,z=(R[6]*X+R[7]*Y+R[8]*Z)*f+11.9*k;s+=q.wt[k]*PdetTex(q.T,x,y,z)}return s
+}
+function PdetailFor(e){
+ if(e.det||!e.d)return e.det;
+ const n=e.n,nn=n*n,len=e.d.length,cells=[0.05, 0.025, 0.012],wts=[0.45, 0.33, 0.22],ws=wts.reduce((a,b)=>a+b,0);
+ // Blurred density: a smooth "distance to the surface" band a few voxels wide.
+ let r=Math.max(1,Math.round(1.5*n/96)),A=Float32Array.from(e.d),B=new Float32Array(len);
+ const pass=(src,dst,stride,count,step)=>{for(let o=0;o<len;o++){let i=((o/step|0)%count);let s=0,c=0;for(let k=-r;k<=r;k++){let j=i+k;if(j<0||j>=count)continue;s+=src[o+k*stride];c++}dst[o]=s/c}};
+ for(let it=0;it<2;it++){pass(A,B,1,n,1);pass(B,A,n,n,n);pass(A,B,nn,n,nn);A.set(B)}
+ let freq=cells.map(c=>16/(c*n));
+ PboundsCache.delete(e);
+ return e.det={T:PdetailTile(),S:A,freq,wt:wts.map(v=>v/ws),A:3.0,c:0.72,sh:18,ao:0.9,h:0.5*cells[2]*n,b0:0.2,b1:1.0,bw:0.25,s0:0,s1:0}
+}
 function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
  const basis=asFloat==="basis";
  const n=e.n,nn=n*n,center=(n-1)/2,scale=fitFrame?n/w:n*1.45/w,dz=.4,ds=55/n*dz,P=e.Cp,air=e.air||[0,0,0],A=az*Math.PI/180,V=el*Math.PI/180,
  f=[Math.sin(A)*Math.cos(V),-Math.sin(V),Math.cos(A)*Math.cos(V)],r=[Math.cos(A),0,-Math.sin(A)],u=[Math.sin(A)*Math.sin(V),Math.cos(V),Math.cos(A)*Math.sin(V)],
  ps=e.psun,sq=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/sq,e.phaseProfile||0),m={qref:1,gain:e.gain},out=asFloat?new Float32Array((y1-y0)*w*(basis?5:4)):new Uint8ClampedArray((y1-y0)*w*4),bounds=Pbounds(e),D=e.d,TS=e.ts,SV=e.sv||e.tu,TD=e.td;
- const phase=oc.map(([a,b,h])=>[a*h,b]),[p0,p1,p2,p3]=phase,inv=f.map(v=>1/v);
+ const phase=oc.map(([a,b,h])=>[a*h,b]),[p0,p1,p2,p3]=phase,inv=f.map(v=>1/v);const tsx=-ps[0]/sq,tsy=-ps[1]/sq,tsz=-ps[2]/sq;
  for(let y=y0;y<y1;y++)for(let x=0;x<w;x++){
   let px=(x+.5-w/2)*scale,py=(y+.5-w/2)*scale,ox=center+px*r[0]+py*u[0],oy=center+px*r[1]+py*u[1],oz=center+px*r[2]+py*u[2],tr=1,R=0,G=0,B=0,L=0,t0=-Infinity,t1=Infinity,b0=-Infinity,b1=Infinity,ok=!bounds.empty,orig=[ox,oy,oz];
   for(let j=0;ok&&j<3;j++){let v=f[j],o=orig[j],lo=bounds.lo[j],hi=bounds.hi[j];if(Math.abs(v)<1e-8){if(o<lo||o>hi)ok=false}else{let a=-o*inv[j],b=(n-1.0001-o)*inv[j],c=(lo-o)*inv[j],d=(hi-o)*inv[j];t0=Math.max(t0,Math.min(a,b));t1=Math.min(t1,Math.max(a,b));b0=Math.max(b0,Math.min(c,d));b1=Math.min(b1,Math.max(c,d));}}
@@ -1620,8 +1675,8 @@ function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
   // skips likewise land on the original 0.4-voxel sample lattice.
   if(ok&&b1>=b0&&t1>=t0){
    let beg=Math.max(0,Math.ceil((t1-b1)/dz-1e-8)),end=Math.floor((t1-Math.max(t0,b0))/dz+1e-8);
-   for(let j=beg;j<=end;j++){
-    let t=t1-j*dz,X=ox+t*f[0],Y=oy+t*f[1],Z=oz+t*f[2];
+   const jit=e.det?(.5+.5*hash(x,y,0,6151)):0;for(let j=beg;j<=end;j++){
+    let t=t1-(j+jit)*dz,X=ox+t*f[0],Y=oy+t*f[1],Z=oz+t*f[2];
     if(X<0||Y<0||Z<0||X>n-1.0001||Y>n-1.0001||Z>n-1.0001)continue;
     let bx=X>>3,by=Y>>3,bz=Z>>3;
     if(!bounds.grid[(bz*bounds.m+by)*bounds.m+bx]){
@@ -1635,10 +1690,10 @@ function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
     let a=X|0,b=Y|0,c=Z|0,F=X-a,Gy=Y-b,H=Z-c,i=(c*n+b)*n+a,
      w0=(1-F)*(1-Gy)*(1-H),w1=F*(1-Gy)*(1-H),w2=(1-F)*Gy*(1-H),w3=F*Gy*(1-H),w4=(1-F)*(1-Gy)*H,w5=F*(1-Gy)*H,w6=(1-F)*Gy*H,w7=F*Gy*H;
     const sample=q=>q[i]*w0+q[i+1]*w1+q[i+n]*w2+q[i+n+1]*w3+q[i+nn]*w4+q[i+nn+1]*w5+q[i+nn+n]*w6+q[i+nn+n+1]*w7;
-    let dv=sample(D);if(dv<.002)continue;
+    let dv=sample(D),Q=e.det,shd=0,occ=1;if(Q){let sv0=sample(Q.S);if(dv<.002&&sv0<Q.b0)continue;let band=clamp((sv0-Q.b0)/Q.bw)*clamp((Q.b1-sv0)/Q.bw),F=PdetField(Q,X,Y,Z);dv=clamp(dv+Q.A*(F-Q.c)*band);if(Q.s1>Q.s0)dv=Psm((dv-Q.s0)/(Q.s1-Q.s0));if(dv>=.002){let Fs=PdetField(Q,X+tsx*Q.h,Y+tsy*Q.h,Z+tsz*Q.h);shd=Q.sh*band*Math.max(0,Fs-F);occ=1-Q.ao*band*Math.max(0,Q.c-F)}}if(dv<.002)continue;
     if(geometry){if(dv<.5)continue;let h=.7,gx=Ptri(D,n,X+h,Y,Z)-Ptri(D,n,X-h,Y,Z),gy=Ptri(D,n,X,Y+h,Z)-Ptri(D,n,X,Y-h,Z),gz=Ptri(D,n,X,Y,Z+h)-Ptri(D,n,X,Y,Z-h),l=Math.hypot(gx,gy,gz)||1;R=G=B=.06+.5*Math.abs((gx*f[0]+gy*f[1]+gz*f[2])/l);tr=0;break}
-    let o=Pvd(m,dv),tau=sample(TS),beam=p0[0]*Math.exp(-p0[1]*tau),l4=e.directSplit?beam:1,sb=(e.directSplit?0:beam)+p1[0]*Math.exp(-p1[1]*tau)+p2[0]*Math.exp(-p2[1]*tau)+p3[0]*Math.exp(-p3[1]*tau),sk=sample(SV),gr=Math.exp(-PKAMB*sample(TD));
-    if(!e.sv)sk=Math.exp(-PKAMB*sk);
+    let o=Pvd(m,dv),tau=sample(TS)+shd,beam=p0[0]*Math.exp(-p0[1]*tau),l4=e.directSplit?beam:1,sb=(e.directSplit?0:beam)+p1[0]*Math.exp(-p1[1]*tau)+p2[0]*Math.exp(-p2[1]*tau)+p3[0]*Math.exp(-p3[1]*tau),sk=sample(SV),gr=Math.exp(-PKAMB*sample(TD));
+    if(!e.sv)sk=Math.exp(-PKAMB*sk);sk*=occ;
     let a1=-Math.expm1(-o*ds),wt=tr*a1;if(basis){R+=wt*sb;G+=wt*sk;B+=wt*gr;L+=wt*l4}else{R+=wt*Math.max(0,P[0]*sb+P[1]*sk+P[2]*gr+P[3]*l4+air[0]);G+=wt*Math.max(0,P[4]*sb+P[5]*sk+P[6]*gr+P[7]*l4+air[1]);B+=wt*Math.max(0,P[8]*sb+P[9]*sk+P[10]*gr+P[11]*l4+air[2])}tr*=1-a1;if(tr<.002)break;
    }
   }
@@ -1665,9 +1720,15 @@ function PgpuSetup(e){
   void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.-1.,0.,1.);}`));
   gl.attachShader(program,compile(gl.FRAGMENT_SHADER,`#version 300 es
   precision highp float;precision highp int;precision highp sampler3D;
-  uniform sampler3D vol;uniform float n,w,scale,gain;uniform vec3 f,r,u,lo,hi,air;uniform vec4 cR,cG,cB,phase,atten;uniform int shape,split;
+  uniform sampler3D vol,dtile,dsmooth;uniform int useDet;uniform vec3 dfreq,dwt,dsun;uniform vec3 drot[9];uniform vec4 dpa,dpb;uniform vec2 dps;uniform float n,w,scale,gain;uniform vec3 f,r,u,lo,hi,air;uniform vec4 cR,cG,cB,phase,atten;uniform int shape,split;
   out vec4 color;
   vec4 samp(vec3 p){return texture(vol,(clamp(p,vec3(0),vec3(n-1.001))+.5)/n);}
+  float dtex(vec3 p){vec3 a=floor(p),q=p-a;ivec3 i=ivec3(a)&127,k=(i+1)&127;
+   float c000=texelFetch(dtile,ivec3(i.x,i.y,i.z),0).r,c100=texelFetch(dtile,ivec3(k.x,i.y,i.z),0).r,c010=texelFetch(dtile,ivec3(i.x,k.y,i.z),0).r,c110=texelFetch(dtile,ivec3(k.x,k.y,i.z),0).r,
+   c001=texelFetch(dtile,ivec3(i.x,i.y,k.z),0).r,c101=texelFetch(dtile,ivec3(k.x,i.y,k.z),0).r,c011=texelFetch(dtile,ivec3(i.x,k.y,k.z),0).r,c111=texelFetch(dtile,ivec3(k.x,k.y,k.z),0).r;
+   return mix(mix(mix(c000,c100,q.x),mix(c010,c110,q.x),q.y),mix(mix(c001,c101,q.x),mix(c011,c111,q.x),q.y),q.z);}
+  float dfield(vec3 X){float s=0.;for(int k=0;k<3;k++){vec3 y=vec3(dot(drot[k*3],X),dot(drot[k*3+1],X),dot(drot[k*3+2],X))*dfreq[k]+vec3(17.3,31.7,11.9)*float(k);s+=dwt[k]*dtex(y);}return s;}
+  float dhash(int x,int y,int z,int k){uint v=(uint(x)*73856093u)^(uint(y)*19349663u)^(uint(z)*83492791u)^(uint(k)*2654435761u);v=(v^(v>>13u))*1274126177u;return float(v^(v>>16u))/4294967295.*2.-1.;}
   void main(){
    vec2 p=(gl_FragCoord.xy-vec2(w*.5))*scale;vec3 o=vec3((n-1.)*.5)+p.x*r+p.y*u;
    float t0=-1e10,t1=1e10,b0=-1e10,b1=1e10;
@@ -1675,12 +1736,18 @@ function PgpuSetup(e){
     vec2 d=vec2(-v,n-1.0001-v)/a,e=vec2(lo[j]-v,hi[j]-v)/a;t0=max(t0,min(d.x,d.y));t1=min(t1,max(d.x,d.y));b0=max(b0,min(e.x,e.y));b1=min(b1,max(e.x,e.y));}}
    vec3 rgb=vec3(0);float tr=1.,ds=55./n*.4;
    int beg=int(max(0.,ceil((t1-b1)/.4-1e-6))),end=int(floor((t1-max(t0,b0))/.4+1e-6));
-   if(b1>=b0&&t1>=t0)for(int j=beg;j<=end;j++){float t=t1-float(j)*.4;vec3 x=o+t*f;
+   float jit=useDet==1?.5+.5*dhash(int(gl_FragCoord.x),int(gl_FragCoord.y),0,6151):0.;
+   if(b1>=b0&&t1>=t0)for(int j=beg;j<=end;j++){float t=t1-(float(j)+jit)*.4;vec3 x=o+t*f;
     if(any(lessThan(x,vec3(0)))||any(greaterThan(x,vec3(n-1.0001))))continue;
-    vec4 d=samp(x);if(d.x<.002)continue;
+    vec4 d=samp(x);float shd=0.,occ=1.;
+    if(useDet==1){float sv0=texture(dsmooth,(clamp(x,vec3(0),vec3(n-1.001))+.5)/n).r;if(d.x<.002&&sv0<dpb.y)continue;
+     float band=clamp((sv0-dpb.y)/dpb.w,0.,1.)*clamp((dpb.z-sv0)/dpb.w,0.,1.),F=dfield(x);
+     d.x=clamp(d.x+dpa.x*(F-dpa.y)*band,0.,1.);if(dps.y>dps.x){float q=clamp((d.x-dps.x)/(dps.y-dps.x),0.,1.);d.x=q*q*(3.-2.*q);}
+     if(d.x>=.002){float Fs=dfield(x+dsun*dpb.x);shd=dpa.z*band*max(0.,Fs-F);occ=1.-dpa.w*band*max(0.,dpa.y-F);}}
+    if(d.x<.002)continue;
     if(shape==1){if(d.x<.5)continue;vec3 g=vec3(samp(x+vec3(.7,0,0)).x-samp(x-vec3(.7,0,0)).x,samp(x+vec3(0,.7,0)).x-samp(x-vec3(0,.7,0)).x,samp(x+vec3(0,0,.7)).x-samp(x-vec3(0,0,.7)).x);rgb=vec3(.06+.5*abs(dot(g,f)/max(length(g),1e-7)));tr=0.;break;}
     float h=clamp((d.x-.08)/.5,0.,1.),v=gain*(.82*h*h*(3.-2.*h)+.18*min(d.x,1.5)),a=1.-exp(-v*ds);
-    vec4 scatter=phase*exp(-atten*d.y);float beam=scatter.x;vec4 l=vec4(dot(scatter,vec4(1))-(split==1?beam:0.),d.z,exp(-.15*d.w),split==1?beam:1.);rgb+=tr*a*max(vec3(0),vec3(dot(cR,l),dot(cG,l),dot(cB,l))+air);tr*=1.-a;if(tr<.002)break;
+    vec4 scatter=phase*exp(-atten*(d.y+shd));float beam=scatter.x;vec4 l=vec4(dot(scatter,vec4(1))-(split==1?beam:0.),d.z*occ,exp(-.15*d.w),split==1?beam:1.);rgb+=tr*a*max(vec3(0),vec3(dot(cR,l),dot(cG,l),dot(cB,l))+air);tr*=1.-a;if(tr<.002)break;
    }color=vec4(clamp(rgb,0.,1.),1.-tr);
   }`));
   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
@@ -1691,6 +1758,15 @@ function PgpuSetup(e){
   for(let p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_3D,p,gl.LINEAR);
   for(let p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])gl.texParameteri(gl.TEXTURE_3D,p,gl.CLAMP_TO_EDGE);
   gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA32F,e.n,e.n,e.n,0,gl.RGBA,gl.FLOAT,data);
+  {let Q=e.det,U=k=>gl.getUniformLocation(program,k);gl.uniform1i(U('useDet'),Q?1:0);gl.uniform1i(U('dtile'),2);gl.uniform1i(U('dsmooth'),3);
+   let t2=gl.createTexture();gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_3D,t2);for(let p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_3D,p,gl.NEAREST);
+   gl.texImage3D(gl.TEXTURE_3D,0,gl.R32F,Q?128:1,Q?128:1,Q?128:1,0,gl.RED,gl.FLOAT,Q?Q.T:new Float32Array(1));
+   let t3=gl.createTexture();gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_3D,t3);for(let p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_3D,p,gl.LINEAR);
+   for(let p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])gl.texParameteri(gl.TEXTURE_3D,p,gl.CLAMP_TO_EDGE);
+   gl.texImage3D(gl.TEXTURE_3D,0,gl.R32F,Q?e.n:1,Q?e.n:1,Q?e.n:1,0,gl.RED,gl.FLOAT,Q?Q.S:new Float32Array(1));
+   if(Q){let ps=e.psun,sq=Math.hypot(...ps);gl.uniform3fv(U('dfreq'),Q.freq);gl.uniform3fv(U('dwt'),Q.wt);gl.uniform3fv(U('drot'),PdetRot.flat());
+    gl.uniform4fv(U('dpa'),[Q.A,Q.c,Q.sh,Q.ao]);gl.uniform4fv(U('dpb'),[Q.h,Q.b0,Q.b1,Q.bw]);gl.uniform2fv(U('dps'),[Q.s0,Q.s1]);gl.uniform3fv(U('dsun'),[-ps[0]/sq,-ps[1]/sq,-ps[2]/sq]);}
+   gl.activeTexture(gl.TEXTURE0);}
   gl.uniform1i(gl.getUniformLocation(program,'vol'),0);gl.uniform1f(loc.n,e.n);gl.uniform1f(loc.gain,e.gain);gl.uniform1i(loc.split,+!!e.directSplit);gl.uniform3fv(loc.air,e.air||[0,0,0]);
   let b=Pbounds(e);gl.uniform3fv(loc.lo,b.lo);gl.uniform3fv(loc.hi,b.hi);
   for(let [i,k] of ['cR','cG','cB'].entries())gl.uniform4fv(loc[k],e.Cp.slice(i*4,i*4+4));
@@ -1750,9 +1826,8 @@ function PspreadShell(e){
   if(vis){if(u[i]!==0){s2+=u[i]*u[i];let a=u[i+1]-u[i-1],b=u[i+n]-u[i-n],c=u[i+nn]-u[i-nn];g2+=(a*a+b*b+c*c)/4;cnt++}}
   else hid.push(i)}
  if(cnt<50||!hid.length)return null;let sig=Math.sqrt(s2/cnt),sg=Math.sqrt(g2/cnt)||sig,lam=clamp(2*Math.PI*sig/sg,1.2,n/8);
- let {g,ii,tt,size:q}=fastNoiseField(n,lam/2,4242),out=u.slice(),ns=[];
- for(let i of hid){let z=i/nn|0,y=(i-z*nn)/n|0,x=i-z*nn-y*n,fx=tt[x],fy=tt[y],fz=tt[z],o=(ii[z]*q+ii[y])*q+ii[x],o2=o+q*q;
-  ns.push(((g[o]*(1-fx)+g[o+1]*fx)*(1-fy)+(g[o+q]*(1-fx)+g[o+q+1]*fx)*fy)*(1-fz)+((g[o2]*(1-fx)+g[o2+1]*fx)*(1-fy)+(g[o2+q]*(1-fx)+g[o2+q+1]*fx)*fy)*fz)}
+ let dome=BdomeField(n,[lam*1.6,lam*.8],[1,.6],0.85,4242),out=u.slice(),ns=[];
+ for(let i of hid)ns.push(dome[i]);
  let r=Math.sqrt(ns.reduce((a,v)=>a+v*v,0)/ns.length)||1;hid.forEach((i,k)=>{let p=f.owner[i],lim=Math.min(Math.max(.85,n/96*1.65),e.form[p].r*.28);out[i]=clamp(ns[k]/r*sig,-lim,lim)});
  return out
 }
