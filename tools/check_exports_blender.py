@@ -1,6 +1,6 @@
 import bpy,sys,math
 import sys
-root=sys.argv[sys.argv.index('--')+1] if '--' in sys.argv else 'nimbus-cloud/'
+root=sys.argv[sys.argv.index('--')+1] if '--' in sys.argv else 'image-2-3d-cloud/'
 bpy.ops.wm.read_factory_settings(use_empty=True)
 v=bpy.data.volumes.new('cloud');v.filepath=root+'volume/cloud.vdb';ok=v.grids.load()
 print('VDB load',ok,'error:',v.grids.error_message);

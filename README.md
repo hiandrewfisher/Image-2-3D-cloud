@@ -1,4 +1,4 @@
-# Nimbus
+# Image 2 3D Cloud
 
 Turn a single photo of a cloud into a physically lit 3D cloud you can orbit and export to a game engine. Everything runs locally in the browser (CPU + WebAssembly); there is no server, GPU or network requirement.
 
@@ -52,7 +52,7 @@ Axes are right-handed: +X right, +Y up, +Z toward the original camera.
 - `tools/browser_fit_and_export.py`: headless Chrome (Playwright) run of a full fit and export.
   `python3 tools/browser_fit_and_export.py index.html photo.png 96 pack.zip`
 - `tools/check_exports_blender.py`: loads the VDB grids, GLB and OBJ in Blender (`bpy`) and reports what it finds.
-  `python3 tools/check_exports_blender.py -- path/to/nimbus-cloud/`
+  `python3 tools/check_exports_blender.py -- path/to/image-2-3d-cloud/`
 
 ## Known limits
 
