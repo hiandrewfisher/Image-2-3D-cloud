@@ -1,6 +1,6 @@
 # Image 2 3D Cloud
 
-Turn a single photo of a cloud into a physically lit 3D cloud you can orbit and export to a game engine. Everything runs locally in the browser (CPU + WebAssembly); there is no server, GPU or network requirement.
+Turn a single photo of a cloud into a physically lit 3D cloud you can orbit and export to a game engine. Everything runs locally in the browser (CPU + WebAssembly, with optional validated WebGL2 rendering). No server, account, external library, or network connection is needed after loading.
 
 ![Four photos, six views each](docs/images/four-clouds-six-views.png)
 
@@ -9,7 +9,7 @@ Turn a single photo of a cloud into a physically lit 3D cloud you can orbit and 
 Open `index.html` in a recent Chrome, Edge or Firefox, then:
 
 1. **Load a photo.** Drop in any cloud image: a transparent cutout, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.
-2. **Fit the cloud.** About 3 minutes at *Balanced* detail.
+2. **Fit the cloud.** Choose a detail level; first-time fit time depends on hardware and cloud complexity. Exact repeat fits can reuse a local cached model.
 3. **Look around it.** Drag to orbit, or use the Front/Back/Top/Left/Right/Bottom buttons.
 4. **Export for games.** One zip with every format below, plus a README describing how to import each piece.
 
@@ -29,6 +29,31 @@ The fit judges every candidate against the **whole photo** with a physical forwa
 - **Background:** the photo's background (sky or backdrop) is fitted as a smooth radiance field behind the cloud. Transparent images have nothing behind them.
 
 The front view is fitted to the photo. The hidden sides are a physically plausible reconstruction, not a measurement.
+
+## Performance architecture
+
+- Solar optical depth is integrated on a fixed sheared light-space lattice in cubic time, rather than independently tracing every voxel's sunlight path.
+- Zenith/ground integrals share a prefix pass. Geometry-derived fields are reused across light hypotheses; independent candidates run in bounded worker batches.
+- The ray marcher conservatively skips empty slabs and bricks without changing the sampling lattice. Interpolation weights are shared across physical fields.
+- A resident WebGL2 3D texture accelerates inspection, validation and exports when float textures, float framebuffers and a numerical CPU-reference check are supported. Otherwise the CPU/WebAssembly implementation remains available.
+- Exact repeat fits are keyed by a SHA-256 digest of the input and settings, held in memory and optionally persisted locally in IndexedDB. Repeated rendered views are cached in a bounded LRU.
+- Worker-owned buffers, transferable results, batched image encodes, requestAnimationFrame, and worker-owned ZIP creation keep rendering and export work off the UI thread. Supported browsers use native CompressionStream for compressible export entries, otherwise store them uncompressed.
+
+### Benchmarks — December 18, 2026
+
+Same deterministic synthetic cloud, same detail schedule and verification dimensions; CPU-only Node/V8 worker-thread harness running the embedded engine/WebAssembly. Timings are single runs, not a guarantee on other hardware.
+
+| Operation | Prior | Optimized | Speedup |
+|---|---:|---:|---:|
+| Balanced fit (96³ → 144³ → 192³), 1024² verification | 208.66 s | 95.71 s | 2.18× |
+| Fixed 96³ solar transport | 150.39 ms | 41.11 ms | 3.66× |
+| 30 fixed-volume 96² views | 923.37 ms | 550.95 ms | 1.68× |
+| Repeat Balanced fit, verification and previously viewed angle | 208.88 s (prior cold run) | 65.46 ms (warm cache) | 3,191× |
+| 64³ game export, 96px impostor tiles | 1.79 s (pack only) | 1.25 s (including ZIP) | 1.44× |
+
+Balanced verification RGB RMSE: 0.05995 → 0.05926; fraction within one 8-bit code value: 22.82% → 22.50%. All 1,105,920 fixed-volume rendered floats were identical across the 30-view CPU test. All twelve exported files passed ZIP integrity checks; eleven were byte-identical and the VDB differed only in its generated UUID. Native compression reduced this test pack from 5.33 MB uncompressed to 0.88 MB. Real-browser GPU performance was not measured in this CPU harness. The 1,000× target is reached for identical cached work, not a cold reconstruction.
+
+No new application files or network dependencies are needed. Hidden sides remain inferred from a single image, not measured.
 
 ## Exports
 
