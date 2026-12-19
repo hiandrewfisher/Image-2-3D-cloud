@@ -893,7 +893,7 @@ function PphysFields(ov,s,all=false,vertical=null){
  }
  }return {ts,tu,td}
 }
-function Pvd(e,d){if(!e.qref||d<=0)return d;let t=d/e.qref,u=clamp((t-.08)/.5);return e.qref*e.gain*(.82*u*u*(3-2*u)+.18*Math.min(t,1.5))}
+function Pvd(e,d){if(!e.qref||d<=0)return d;let t=d/e.qref,u=clamp((t-0.33)/0.1);return e.qref*e.gain*(0.97*u*u*(3-2*u)+0.03*Math.min(t,1.5))}
 function Pbilin(arr,p,q,r,s,u,v,w,x){return arr[p]*u+arr[q]*v+arr[r]*w+arr[s]*x}
 function PcalibrateRows(e,pixels,w,y0,y1){
  let n=e.n,nn=n*n,npx=(y1-y0)*w,map=new Float32Array(npx*Pstride),result=new Float32Array(npx*4),physical=new Float32Array(npx*4),C=e.C,ds=55/n;
@@ -1769,7 +1769,7 @@ function PgpuSetup(e){
      if(d.x>=.002){float Fs=dfield(x+dsun*dpb.x);shd=dpa.z*band*max(0.,Fs-F);occ=1.-dpa.w*band*max(0.,dpa.y-F);}}
     if(d.x<.002)continue;
     if(shape==1){if(d.x<.5)continue;vec3 g=vec3(samp(x+vec3(.7,0,0)).x-samp(x-vec3(.7,0,0)).x,samp(x+vec3(0,.7,0)).x-samp(x-vec3(0,.7,0)).x,samp(x+vec3(0,0,.7)).x-samp(x-vec3(0,0,.7)).x);rgb=vec3(.06+.5*abs(dot(g,f)/max(length(g),1e-7)));tr=0.;break;}
-    float h=clamp((d.x-.08)/.5,0.,1.),v=gain*(.82*h*h*(3.-2.*h)+.18*min(d.x,1.5)),a=1.-exp(-v*ds);
+    float h=clamp((d.x-0.33)/0.1,0.,1.),v=gain*(0.97*h*h*(3.-2.*h)+0.03*min(d.x,1.5)),a=1.-exp(-v*ds);
     vec4 scatter=phase*exp(-atten*(d.y+shd));float beam=scatter.x;vec4 l=vec4(dot(scatter,vec4(1))-(split==1?beam:0.),d.z*occ,exp(-.15*d.w),split==1?beam:1.);rgb+=tr*a*max(vec3(0),vec3(dot(cR,l),dot(cG,l),dot(cB,l))+air);tr*=1.-a;if(tr<.002)break;
    }if(useTone==1){float ta=1.-tr;if(ta>1e-5)rgb=ta*tk*pow(max(rgb/ta,vec3(0)),tg);}color=vec4(clamp(rgb,0.,1.),1.-tr);
   }`));
