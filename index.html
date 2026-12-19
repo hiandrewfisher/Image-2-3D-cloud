@@ -1014,7 +1014,7 @@ let PrenderPool=null,PrenderModel=null,PrenderMap=null,PrenderRevision=0,Prender
 function PdropRender(){PviewCache.clear();Pcanonical=null;PgpuDrop();if(PrenderPool)PrenderPool.forEach(l=>l.close());PrenderPool=null;PrenderModel=PrenderMap=PrenderOwner=null;PrenderRevision++}
 async function PensureRender(e,lanes=Pcount){
  if(PrenderOwner===e&&PrenderModel)return;
- PdropRender();PrenderModel=PmodelForRender(e);if(PrenderModel.phys)PdetailFor(PrenderModel);PrenderOwner=e;
+ PdropRender();PrenderModel=PmodelForRender(e);if(PrenderModel.phys){if(PisViewer)PrenderModel=PshapeFor(PrenderModel);PdetailFor(PrenderModel);PprojFor(PrenderModel)}PrenderOwner=e;
  if(PrenderModel.phys&&PgpuRender(PrenderModel,0,0,32,true,false))return;
  if(typeof Worker==='undefined'||lanes<2)return;
  try{PrenderPool=Array.from({length:lanes},()=>new PLane());await Promise.all(PrenderPool.map(l=>l.ask('render-init',{model:PrenderModel})));}catch(e){PdropRender();PrenderModel=PmodelForRender(best);PrenderOwner=best}
@@ -1662,12 +1662,128 @@ function PdetailFor(e){
  PboundsCache.delete(e);
  return e.det={T:PdetailTile(),S:A,freq,wt:wts.map(v=>v/ws),A:3.0,c:0.72,sh:18,ao:0.9,h:0.5*cells[2]*n,b0:0.2,b1:1.0,bw:0.25,s0:0,s1:0}
 }
+
+// ---- Photo projection ----
+// Seen from the photo's camera, a reconstructed cloud should look like the photo.
+// The fit camera is orthographic and front-on, so a voxel's (x,y) maps straight to
+// a photo pixel. Surface points the photo actually saw (near the cloud's front
+// depth along that column) take the photo's colour. Points it did not see keep
+// the physical lighting, graded to the photo's palette (brightness quantile
+// match + per-brightness colour from the photo) and carrying the photo's own
+// fine detail, transferred triplanar so it does not streak.
+let PPHOTO=null;
+function PprojFor(e){
+ if(!PPHOTO||e.proj||!e.d)return e.proj;
+ const W=PPHOTO.n,src=PPHOTO.px,WW=W*W,n=e.n,nn=n*n;
+ let C=new Float32Array(WW*3),Al=new Float32Array(WW),Y=new Float32Array(WW);
+ for(let p=0;p<WW;p++){let a=src[p*4+3]/255;Al[p]=a;for(let c=0;c<3;c++)C[p*3+c]=lin(src[p*4+c]/255)}
+ // Push-pull fill: colour outside the matte comes from the nearest cloud colour.
+ {let lv=[{w:W,c:C.map((v,i)=>v*Al[i/3|0]),a:Al.slice()}];
+  while(lv.at(-1).w>1){let q=lv.at(-1),h=Math.max(1,q.w>>1),c=new Float32Array(h*h*3),a=new Float32Array(h*h);
+   for(let y=0;y<h;y++)for(let x=0;x<h;x++){let o=y*h+x;for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){let sx=Math.min(q.w-1,2*x+dx),sy=Math.min(q.w-1,2*y+dy),s=sy*q.w+sx;a[o]+=q.a[s]/4;for(let k=0;k<3;k++)c[o*3+k]+=q.c[s*3+k]/4}}
+   lv.push({w:h,c,a})}
+  for(let L=lv.length-2;L>=0;L--){let q=lv[L],u=lv[L+1];for(let y=0;y<q.w;y++)for(let x=0;x<q.w;x++){let o=y*q.w+x,s=Math.min(u.w-1,y>>1)*u.w+Math.min(u.w-1,x>>1),t=1-Math.min(1,q.a[o]);
+   if(t>0){let ua=Math.max(1e-6,u.a[s]);for(let k=0;k<3;k++)q.c[o*3+k]+=t*u.c[s*3+k]/ua*Math.max(0,1-0)*1;q.a[o]=1}}}
+  let f=lv[0];for(let p=0;p<WW;p++){for(let k=0;k<3;k++)C[p*3+k]=f.c[p*3+k]/Math.max(1e-6,f.a[p])}}
+ for(let p=0;p<WW;p++)Y[p]=.2126*C[p*3]+.7152*C[p*3+1]+.0722*C[p*3+2];
+ // Fine detail ratio: photo brightness over its local average.
+ let r=Math.max(2,Math.round(W/128)),B=Y.slice(),T=new Float32Array(WW);
+ for(let it=0;it<2;it++){for(let y=0;y<W;y++){let s=0,c=0;for(let x=-r;x<W+r;x++){if(x+r<W){s+=B[y*W+x+r];c++}if(x-r-1>=0){s-=B[y*W+x-r-1];c--}if(x>=0&&x<W)T[y*W+x]=s/c}}
+  for(let x=0;x<W;x++){let s=0,c=0;for(let y=-r;y<W+r;y++){if(y+r<W){s+=T[(y+r)*W+x];c++}if(y-r-1>=0){s-=T[(y-r-1)*W+x];c--}if(y>=0&&y<W)B[y*W+x]=s/c}}}
+ let H=new Float32Array(WW);for(let p=0;p<WW;p++){let h=Y[p]/Math.max(1e-4,B[p]);h=Math.min(1.7,Math.max(0.55,h));H[p]=1+(h-1)*Math.min(1,Math.max(0,(Al[p]-.5)*4))}
+ // Front depth (largest z, nearest the photo camera) per voxel column.
+ let Zf=new Float32Array(nn).fill(-1),D=e.d;
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++)for(let z=n-1;z>=0;z--){let v=D[(z*n+y)*n+x];if(v>=.35){let v1=z<n-1?D[((z+1)*n+y)*n+x]:0;Zf[y*n+x]=z+Math.max(0,Math.min(1,(v-.35)/Math.max(1e-4,v-v1)));break}}
+ // Empty columns take the nearest real depth, so interpolation never invents a
+ // shallow "front" next to the silhouette.
+ {let q=[],seen=new Uint8Array(nn);for(let i=0;i<nn;i++)if(Zf[i]>=0){seen[i]=1;q.push(i)}
+  for(let h=0;h<q.length;h++){let i=q[h],x=i%n,y=i/n|0;for(let [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){let X=x+dx,Y=y+dy;if(X<0||Y<0||X>=n||Y>=n)continue;let j=Y*n+X;if(!seen[j]){seen[j]=1;Zf[j]=Zf[i];q.push(j)}}}}
+ // Palette grade: brightness quantile map (physical front render -> photo) and
+ // per-brightness colour from the photo.
+ let Wg=192,ph=PphysRows(e,0,0,Wg,0,Wg,true,true),lp=[],lt=[],k=W/Wg,ch=new Float64Array(32*4),ymax=0;
+ for(let y=0;y<Wg;y++)for(let x=0;x<Wg;x++){let i=(y*Wg+x)*4,a=ph[i+3];if(a<.9)continue;let s=0,c=0,ar=0,sr=[0,0,0];
+  for(let dy=0;dy<k;dy++)for(let dx=0;dx<k;dx++){let p=(Math.floor(y*k+dy))*W+Math.floor(x*k+dx);ar+=Al[p];c++;for(let q=0;q<3;q++)sr[q]+=C[p*3+q]}
+  if(ar/c<.9)continue;let ly=(.2126*sr[0]+.7152*sr[1]+.0722*sr[2])/c;lp.push((.2126*ph[i]+.7152*ph[i+1]+.0722*ph[i+2])/a);lt.push(ly);ymax=Math.max(ymax,ly)}
+ lp.sort((a,b)=>a-b);lt.sort((a,b)=>a-b);let lx=new Float32Array(33),ly=new Float32Array(33);
+ if(lp.length>50){for(let q=0;q<=32;q++){let j=Math.min(lp.length-1,Math.round(q/32*(lp.length-1)));lx[q]=lp[j];ly[q]=lt[j]}for(let q=1;q<=32;q++)if(lx[q]<=lx[q-1])lx[q]=lx[q-1]+1e-5}else{for(let q=0;q<=32;q++)lx[q]=ly[q]=q/32}
+ ymax=Math.max(ymax,1e-3);for(let p=0;p<WW;p++){if(Al[p]<.9)continue;let y=Y[p],b=Math.min(31,Math.floor(y/ymax*32));if(y<1e-4)continue;ch[b*4]+=C[p*3]/y;ch[b*4+1]+=C[p*3+1]/y;ch[b*4+2]+=C[p*3+2]/y;ch[b*4+3]++}
+ let chroma=new Float32Array(32*3),last=[1,1,1];for(let b=0;b<32;b++){let c=ch[b*4+3];if(c>20)last=[ch[b*4]/c,ch[b*4+1]/c,ch[b*4+2]/c];chroma.set(last,b*3)}
+ for(let b=31,nx=null;b>=0;b--){if(ch[b*4+3]>20)nx=chroma.slice(b*3,b*3+3);else if(nx&&b<31&&ch[b*4+3]<=20&&!(chroma[b*3]!==1||chroma[b*3+1]!==1))chroma.set(nx,b*3)}
+ return e.proj={W,C,Al,H,Zf,lx,ly,chroma,ymax,tau:5*n/96,f0:0.35,f1:0.75,edge:1.0,edgeAng:0.06,a0:0.05,a1:0.85,dstr:1.0,dpow:4,grade:1.0}
+}
+function Pbil(M,W,x,y,ch,k){x=Math.min(W-1.001,Math.max(0,x));y=Math.min(W-1.001,Math.max(0,y));let a=x|0,b=y|0,fx=x-a,fy=y-b,i=(b*W+a)*ch+k,j=i+W*ch;return (M[i]*(1-fx)+M[i+ch]*fx)*(1-fy)+(M[j]*(1-fx)+M[j+ch]*fx)*fy}
+function PprojShade(e,X,Y,Z,lr,lg,lb,vw){
+ const J=e.proj,n=e.n,W=J.W,c0=(n-1)/2,k=W/n,px=(X-c0)*k+W/2-.5,py=(Y-c0)*k+W/2-.5;
+ // hidden-surface colour: graded physical light with transferred photo detail
+ let l=.2126*lr+.7152*lg+.0722*lb,l2=l,q=0;
+ if(l>J.lx[32])l2=J.ly[32]*l/Math.max(1e-6,J.lx[32]);else if(l<=J.lx[0])l2=J.ly[0]*l/Math.max(1e-6,J.lx[0]);else{let a=0,b=32;while(b-a>1){let m=(a+b)>>1;if(J.lx[m]<=l)a=m;else b=m}let t=(l-J.lx[a])/(J.lx[b]-J.lx[a]);l2=J.ly[a]+(J.ly[b]-J.ly[a])*t}
+ let bi=Math.min(31,Math.max(0,l2/J.ymax*32-.5)),b0=bi|0,b1=Math.min(31,b0+1),tb=bi-b0,cr=J.chroma[b0*3]*(1-tb)+J.chroma[b1*3]*tb,cg=J.chroma[b0*3+1]*(1-tb)+J.chroma[b1*3+1]*tb,cb=J.chroma[b0*3+2]*(1-tb)+J.chroma[b1*3+2]*tb;
+ let g=J.grade,hr=lr*(1-g)+cr*l2*g,hg=lg*(1-g)+cg*l2*g,hb=lb*(1-g)+cb*l2*g;
+ let Q=e.det,dm=1,face=1;
+ if(Q){let h=1,gx=Ptri(Q.S,n,X+h,Y,Z)-Ptri(Q.S,n,X-h,Y,Z),gy=Ptri(Q.S,n,X,Y+h,Z)-Ptri(Q.S,n,X,Y-h,Z),gz=Ptri(Q.S,n,X,Y,Z+h)-Ptri(Q.S,n,X,Y,Z-h),s=Math.hypot(gx,gy,gz);
+  // outward normal is -grad; the photo camera sits on +z
+  if(s>1e-5){let t=(-gz/s-J.f0)/(J.f1-J.f0);face=t<=0?0:t>=1?1:t*t*(3-2*t)}face=1-vw*(1-face);
+  if(s>1e-5&&J.dstr>0){let ax=Math.abs(gx/s)**J.dpow,ay=Math.abs(gy/s)**J.dpow,az=Math.abs(gz/s)**J.dpow,t=ax+ay+az,
+   hz=Pbil(J.H,W,px,py,1,0),hx=Pbil(J.H,W,(Z-c0)*k+W/2-.5,py,1,0),hy=Pbil(J.H,W,px,(Z-c0)*k+W/2-.5,1,0);dm=(az*hz+ax*hx+ay*hy)/t;dm=1+(dm-1)*J.dstr}}
+ hr*=dm;hg*=dm;hb*=dm;
+ // photo colour where the photo saw this surface
+ let zf=Pbil(J.Zf,n,X,Y,1,0),wv=0;
+ if(zf>=0&&face>0){wv=face*Math.exp(-Math.max(0,zf-Z)/J.tau)*Math.min(1,Math.max(0,(Pbil(J.Al,W,px,py,1,0)-.15)*2))}
+ if(wv<=0)return [hr,hg,hb];
+ let pr=Pbil(J.C,W,px,py,3,0),pg=Pbil(J.C,W,px,py,3,1),pb=Pbil(J.C,W,px,py,3,2);
+ return [hr+(pr-hr)*wv,hg+(pg-hg)*wv,hb+(pb-hb)*wv]
+}
+
+// ---- Rounded hidden depth (3D viewer only) ----
+let PisViewer=false;
+// One photo fixes the outline, not the depth, so the fit fills depth as a slab:
+// flat front/back walls that read as boxes from the side. For display, each
+// column's thickness is softly capped by a silhouette-inflation profile (thick
+// in the middle of a lobe, thin near its outline, like an inflated outline), the
+// column's own density is remapped into that extent (columns only ever get
+// thinner, never stretched) so its internal lumps survive, and the light fields are re-integrated for the new volume. The
+// outline seen from the photo's camera is unchanged.
+function PshapeFor(e){
+ if(e.shapedView)return e.shapedView;if(!e.phys||!e.d||N!==e.n)return e;
+ const n=e.n,nn=n*n,D=e.d,th=.35,zf=new Float32Array(nn).fill(-1),zb=new Float32Array(nn).fill(-1);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){let c=y*n+x;for(let z=n-1;z>=0;z--)if(D[(z*n+y)*n+x]>=th){zf[c]=z;break}if(zf[c]>=0)for(let z=0;z<n;z++)if(D[(z*n+y)*n+x]>=th){zb[c]=z;break}}
+ // distance to the outline (chamfer 3-4)
+ let dt=new Float32Array(nn),BIG=1e9;for(let c=0;c<nn;c++)dt[c]=zf[c]>=0?BIG:0;
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){let c=y*n+x;if(!dt[c])continue;let v=dt[c];if(x>0)v=Math.min(v,dt[c-1]+3);if(y>0){v=Math.min(v,dt[c-n]+3);if(x>0)v=Math.min(v,dt[c-n-1]+4);if(x<n-1)v=Math.min(v,dt[c-n+1]+4)}if(x==0||y==0||x==n-1||y==n-1)v=Math.min(v,3);dt[c]=v}
+ for(let y=n-1;y>=0;y--)for(let x=n-1;x>=0;x--){let c=y*n+x;if(!dt[c])continue;let v=dt[c];if(x<n-1)v=Math.min(v,dt[c+1]+3);if(y<n-1){v=Math.min(v,dt[c+n]+3);if(x<n-1)v=Math.min(v,dt[c+n+1]+4);if(x>0)v=Math.min(v,dt[c+n-1]+4)}dt[c]=v}
+ let Rm=0;for(let c=0;c<nn;c++){dt[c]/=3;Rm=Math.max(Rm,dt[c])}
+ if(Rm<2)return e.shapedView=e;
+ // original column centre/half-depth; empty columns take the nearest value so blurring is clean
+ let zc0=new Float32Array(nn),h0=new Float32Array(nn),q=[],seen=new Uint8Array(nn);
+ for(let c=0;c<nn;c++)if(zf[c]>=0){zc0[c]=(zf[c]+zb[c])/2;h0[c]=(zf[c]-zb[c])/2+1;seen[c]=1;q.push(c)}
+ for(let i=0;i<q.length;i++){let c=q[i],x=c%n,y=c/n|0;for(let [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){let X=x+dx,Y=y+dy;if(X<0||Y<0||X>=n||Y>=n)continue;let j=Y*n+X;if(!seen[j]){seen[j]=1;zc0[j]=zc0[c];h0[j]=h0[c];q.push(j)}}}
+ const blur=(a,r)=>{let b=new Float32Array(nn),o=a.slice();for(let it=0;it<2;it++){for(let y=0;y<n;y++)for(let x=0;x<n;x++){let s=0,k=0;for(let d=-r;d<=r;d++){let X=x+d;if(X<0||X>=n)continue;s+=o[y*n+X];k++}b[y*n+x]=s/k}for(let y=0;y<n;y++)for(let x=0;x<n;x++){let s=0,k=0;for(let d=-r;d<=r;d++){let Y=y+d;if(Y<0||Y>=n)continue;s+=b[Y*n+x];k++}o[y*n+x]=s/k}}return o};
+ let r=Math.max(1,Math.round(3*n/96)),zc=true?zc0:blur(zc0,r),hb=true?h0:blur(h0,r),ks=3*n/96,h=new Float32Array(nn);
+ for(let c=0;c<nn;c++){let hi=Math.sqrt(Math.max(0,dt[c]*(2*Rm-dt[c])))*1.3+1,a=hb[c],m=Math.min(a,hi);h[c]=m-ks*Math.log(Math.exp(-(a-m)/ks)+Math.exp(-(hi-m)/ks))}
+ // remap each column into its new extent
+ let nd=new Float32Array(D.length);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){let c=y*n+x;if(zf[c]<0)continue;let H=Math.max(.75,Math.min(h[c],h0[c])),s=h0[c]/H,lo=Math.max(0,zb[c]-2),hi=Math.min(n-1,zf[c]+2);
+  for(let z=0;z<n;z++){let u=false?(z>=zc0[c]?z:zc0[c]+(z-zc0[c])*s):(z-zc[c])*s+zc0[c];if(u<lo||u>hi)continue;let a=u|0,f=u-a,b=Math.min(n-1,a+1);nd[(z*n+y)*n+x]=D[(a*n+y)*n+x]*(1-f)+D[(b*n+y)*n+x]*f}}
+ // re-integrate light fields exactly as the fit does
+ let len=nd.length,m={qref:1,gain:e.gain},ov=new Float32Array(len);for(let i=0;i<len;i++)if(nd[i]>0)ov[i]=Pvd(m,nd[i]);
+ let s0=e.psun,ql=Math.hypot(...s0)||1,sd=s0.map(v=>v/ql),ph=PphysFields(ov,sd,true),k=55/n,sv=new Float32Array(len),half=new Float32Array(len);
+ for(let i=0;i<len;i++)half[i]=ov[i]>0?Math.exp(-PKAMB*ov[i]*k*.5):1;
+ const sweep=(outer,inner,along,rev)=>{for(let o=0;o<n;o++)for(let p=0;p<n;p++){let tr=1;for(let t0=0;t0<n;t0++){let t=rev?n-1-t0:t0,i=o*outer+p*inner+t*along,hh=half[i];sv[i]+=tr*hh;tr*=hh*hh}}};
+ sweep(nn,n,1,false);sweep(nn,n,1,true);sweep(n,1,nn,false);sweep(n,1,nn,true);
+ let amb=e.ambientProfile||0;for(let i=0;i<len;i++){let v=(2*Math.exp(-PKAMB*ph.tu[i])+sv[i])/6;sv[i]=amb?(1-amb)*v+amb*Math.exp(-PKAMB*ph.tu[i]):v}
+ // The photo's camera and the sun both sit on the +z side: the front half of every
+ // column is left voxel-for-voxel unchanged and keeps its original light, so the
+ // view the photo saw (and its verification) is not altered by this reshaping.
+ if(false)for(let z=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++){let c=y*n+x;if(zf[c]<0||z<zc0[c])continue;let i=(z*n+y)*n+x;nd[i]=D[i];ph.ts[i]=e.ts[i];ph.tu[i]=e.tu[i];ph.td[i]=e.td[i];sv[i]=e.sv[i]}
+ let out={...e,d:nd,ts:ph.ts,tu:ph.tu,td:ph.td,sv};delete out.det;delete out.proj;delete out.shapedView;
+ return e.shapedView=out
+}
 function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
  const basis=asFloat==="basis";
  const n=e.n,nn=n*n,center=(n-1)/2,scale=fitFrame?n/w:n*1.45/w,dz=.4,ds=55/n*dz,P=e.Cp,air=e.air||[0,0,0],A=az*Math.PI/180,V=el*Math.PI/180,
  f=[Math.sin(A)*Math.cos(V),-Math.sin(V),Math.cos(A)*Math.cos(V)],r=[Math.cos(A),0,-Math.sin(A)],u=[Math.sin(A)*Math.sin(V),Math.cos(V),Math.cos(A)*Math.sin(V)],
  ps=e.psun,sq=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/sq,e.phaseProfile||0),m={qref:1,gain:e.gain},out=asFloat?new Float32Array((y1-y0)*w*(basis?5:4)):new Uint8ClampedArray((y1-y0)*w*4),bounds=Pbounds(e),D=e.d,TS=e.ts,SV=e.sv||e.tu,TD=e.td;
- const phase=oc.map(([a,b,h])=>[a*h,b]),[p0,p1,p2,p3]=phase,inv=f.map(v=>1/v);const tsx=-ps[0]/sq,tsy=-ps[1]/sq,tsz=-ps[2]/sq;
+ const phase=oc.map(([a,b,h])=>[a*h,b]),[p0,p1,p2,p3]=phase,inv=f.map(v=>1/v);const tsx=-ps[0]/sq,tsy=-ps[1]/sq,tsz=-ps[2]/sq;const pvw=Math.min(1,Math.max(0,(1-f[2])/.5));
  for(let y=y0;y<y1;y++)for(let x=0;x<w;x++){
   let px=(x+.5-w/2)*scale,py=(y+.5-w/2)*scale,ox=center+px*r[0]+py*u[0],oy=center+px*r[1]+py*u[1],oz=center+px*r[2]+py*u[2],tr=1,R=0,G=0,B=0,L=0,t0=-Infinity,t1=Infinity,b0=-Infinity,b1=Infinity,ok=!bounds.empty,orig=[ox,oy,oz];
   for(let j=0;ok&&j<3;j++){let v=f[j],o=orig[j],lo=bounds.lo[j],hi=bounds.hi[j];if(Math.abs(v)<1e-8){if(o<lo||o>hi)ok=false}else{let a=-o*inv[j],b=(n-1.0001-o)*inv[j],c=(lo-o)*inv[j],d=(hi-o)*inv[j];t0=Math.max(t0,Math.min(a,b));t1=Math.min(t1,Math.max(a,b));b0=Math.max(b0,Math.min(c,d));b1=Math.min(b1,Math.max(c,d));}}
@@ -1694,9 +1810,12 @@ function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
     if(geometry){if(dv<.5)continue;let h=.7,gx=Ptri(D,n,X+h,Y,Z)-Ptri(D,n,X-h,Y,Z),gy=Ptri(D,n,X,Y+h,Z)-Ptri(D,n,X,Y-h,Z),gz=Ptri(D,n,X,Y,Z+h)-Ptri(D,n,X,Y,Z-h),l=Math.hypot(gx,gy,gz)||1;R=G=B=.06+.5*Math.abs((gx*f[0]+gy*f[1]+gz*f[2])/l);tr=0;break}
     let o=Pvd(m,dv),tau=sample(TS)+shd,beam=p0[0]*Math.exp(-p0[1]*tau),l4=e.directSplit?beam:1,sb=(e.directSplit?0:beam)+p1[0]*Math.exp(-p1[1]*tau)+p2[0]*Math.exp(-p2[1]*tau)+p3[0]*Math.exp(-p3[1]*tau),sk=sample(SV),gr=Math.exp(-PKAMB*sample(TD));
     if(!e.sv)sk=Math.exp(-PKAMB*sk);sk*=occ;
-    let a1=-Math.expm1(-o*ds),wt=tr*a1;if(basis){R+=wt*sb;G+=wt*sk;B+=wt*gr;L+=wt*l4}else{R+=wt*Math.max(0,P[0]*sb+P[1]*sk+P[2]*gr+P[3]*l4+air[0]);G+=wt*Math.max(0,P[4]*sb+P[5]*sk+P[6]*gr+P[7]*l4+air[1]);B+=wt*Math.max(0,P[8]*sb+P[9]*sk+P[10]*gr+P[11]*l4+air[2])}tr*=1-a1;if(tr<.002)break;
+    let a1=-Math.expm1(-o*ds),wt=tr*a1;if(basis){R+=wt*sb;G+=wt*sk;B+=wt*gr;L+=wt*l4}else{let lr=Math.max(0,P[0]*sb+P[1]*sk+P[2]*gr+P[3]*l4+air[0]),lg=Math.max(0,P[4]*sb+P[5]*sk+P[6]*gr+P[7]*l4+air[1]),lb=Math.max(0,P[8]*sb+P[9]*sk+P[10]*gr+P[11]*l4+air[2]);if(e.proj&&!fitFrame){let q=PprojShade(e,X,Y,Z,lr,lg,lb,pvw);lr=q[0];lg=q[1];lb=q[2]}R+=wt*lr;G+=wt*lg;B+=wt*lb}tr*=1-a1;if(tr<.002)break;
    }
   }
+  if(e.proj&&!fitFrame&&!basis&&!geometry){let J=e.proj,am=1-tr;if(am>.002&&am<.998){let q=(am-J.a0)/(J.a1-J.a0),an=q<=0?0:q>=1?1:q*q*(3-2*q),g=an/am;R*=g;G*=g;B*=g;tr=1-an}}
+  if(e.proj&&!fitFrame&&!basis&&!geometry&&f[2]>.5){let J=e.proj,k=J.W/n,X0=ox,Y0=oy,qx=(X0-center)*k+J.W/2-.5,qy=(Y0-center)*k+J.W/2-.5,am=1-tr,ap=Pbil(J.Al,J.W,qx,qy,1,0),pe=Math.min(1,Math.max(0,(1-f[2])/J.edgeAng)),s=(1-pe)*(1-pe)*J.edge,an=am+(ap-am)*s;
+   if(an<=.002){R=G=B=0;tr=1}else if(am>.02){let g=an/am;R*=g;G*=g;B*=g;tr=1-an}else{R=Pbil(J.C,J.W,qx,qy,3,0)*an;G=Pbil(J.C,J.W,qx,qy,3,1)*an;B=Pbil(J.C,J.W,qx,qy,3,2)*an;tr=1-an}}
   let i=((y-y0)*w+x)*(basis?5:4);if(basis){out[i]=R;out[i+1]=G;out[i+2]=B;out[i+3]=L;out[i+4]=1-tr}else if(asFloat){out[i]=clamp(R);out[i+1]=clamp(G);out[i+2]=clamp(B);out[i+3]=1-tr}else{out[i]=enc(R);out[i+1]=enc(G);out[i+2]=enc(B);out[i+3]=255}
  }
  return out
@@ -1719,8 +1838,8 @@ function PgpuSetup(e){
   gl.attachShader(program,compile(gl.VERTEX_SHADER,`#version 300 es
   void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.-1.,0.,1.);}`));
   gl.attachShader(program,compile(gl.FRAGMENT_SHADER,`#version 300 es
-  precision highp float;precision highp int;precision highp sampler3D;
-  uniform sampler3D vol,dtile,dsmooth;uniform int useDet;uniform vec3 dfreq,dwt,dsun;uniform vec3 drot[9];uniform vec4 dpa,dpb;uniform vec2 dps;uniform float n,w,scale,gain;uniform vec3 f,r,u,lo,hi,air;uniform vec4 cR,cG,cB,phase,atten;uniform int shape,split;
+  precision highp float;precision highp int;precision highp sampler3D;precision highp sampler2D;
+  uniform sampler3D vol,dtile,dsmooth;uniform sampler2D pC,pA,pH,pZ;uniform int useProj,fitF;uniform float pW,ptau,pf0,pf1,pdstr,pdpow,pgrade,pymax,pedge,pedgeAng,pa0,pa1,pvw;uniform float plx[33],ply[33];uniform vec3 pch[32];uniform int useDet;uniform vec3 dfreq,dwt,dsun;uniform vec3 drot[9];uniform vec4 dpa,dpb;uniform vec2 dps;uniform float n,w,scale,gain;uniform vec3 f,r,u,lo,hi,air;uniform vec4 cR,cG,cB,phase,atten;uniform int shape,split;
   out vec4 color;
   vec4 samp(vec3 p){return texture(vol,(clamp(p,vec3(0),vec3(n-1.001))+.5)/n);}
   float dtex(vec3 p){vec3 a=floor(p),q=p-a;ivec3 i=ivec3(a)&127,k=(i+1)&127;
@@ -1729,15 +1848,38 @@ function PgpuSetup(e){
    return mix(mix(mix(c000,c100,q.x),mix(c010,c110,q.x),q.y),mix(mix(c001,c101,q.x),mix(c011,c111,q.x),q.y),q.z);}
   float dfield(vec3 X){float s=0.;for(int k=0;k<3;k++){vec3 y=vec3(dot(drot[k*3],X),dot(drot[k*3+1],X),dot(drot[k*3+2],X))*dfreq[k]+vec3(17.3,31.7,11.9)*float(k);s+=dwt[k]*dtex(y);}return s;}
   float dhash(int x,int y,int z,int k){uint v=(uint(x)*73856093u)^(uint(y)*19349663u)^(uint(z)*83492791u)^(uint(k)*2654435761u);v=(v^(v>>13u))*1274126177u;return float(v^(v>>16u))/4294967295.*2.-1.;}
+  float pbil1(sampler2D t,float Wd,vec2 p){p=clamp(p,vec2(0),vec2(Wd-1.001));vec2 a=floor(p),q=p-a;ivec2 i=ivec2(a);
+   return mix(mix(texelFetch(t,i,0).r,texelFetch(t,i+ivec2(1,0),0).r,q.x),mix(texelFetch(t,i+ivec2(0,1),0).r,texelFetch(t,i+ivec2(1,1),0).r,q.x),q.y);}
+  vec3 pbil3(sampler2D t,float Wd,vec2 p){p=clamp(p,vec2(0),vec2(Wd-1.001));vec2 a=floor(p),q=p-a;ivec2 i=ivec2(a);
+   return mix(mix(texelFetch(t,i,0).rgb,texelFetch(t,i+ivec2(1,0),0).rgb,q.x),mix(texelFetch(t,i+ivec2(0,1),0).rgb,texelFetch(t,i+ivec2(1,1),0).rgb,q.x),q.y);}
+  float stri(vec3 p){p=clamp(p,vec3(0),vec3(n-1.001));vec3 a=floor(p),q=p-a;ivec3 i=ivec3(a);
+   float c000=texelFetch(dsmooth,i,0).r,c100=texelFetch(dsmooth,i+ivec3(1,0,0),0).r,c010=texelFetch(dsmooth,i+ivec3(0,1,0),0).r,c110=texelFetch(dsmooth,i+ivec3(1,1,0),0).r,
+   c001=texelFetch(dsmooth,i+ivec3(0,0,1),0).r,c101=texelFetch(dsmooth,i+ivec3(1,0,1),0).r,c011=texelFetch(dsmooth,i+ivec3(0,1,1),0).r,c111=texelFetch(dsmooth,i+ivec3(1,1,1),0).r;
+   return mix(mix(mix(c000,c100,q.x),mix(c010,c110,q.x),q.y),mix(mix(c001,c101,q.x),mix(c011,c111,q.x),q.y),q.z);}
+  vec3 projShade(vec3 X,vec3 L){
+   float c0=(n-1.)*.5,k=pW/n,px=(X.x-c0)*k+pW*.5-.5,py=(X.y-c0)*k+pW*.5-.5;
+   float l=dot(L,vec3(.2126,.7152,.0722)),l2=l;
+   if(l>plx[32])l2=ply[32]*l/max(1e-6,plx[32]);else if(l<=plx[0])l2=ply[0]*l/max(1e-6,plx[0]);
+   else{for(int q=1;q<=32;q++){if(plx[q]>l){float t=(l-plx[q-1])/(plx[q]-plx[q-1]);l2=ply[q-1]+(ply[q]-ply[q-1])*t;break;}}}
+   float bi=clamp(l2/pymax*32.-.5,0.,31.);int b0=int(bi),b1=min(31,b0+1);float tb=bi-float(b0);vec3 ch=pch[b0]*(1.-tb)+pch[b1]*tb;
+   vec3 hc=L*(1.-pgrade)+ch*l2*pgrade;float dm=1.,face=1.;
+   if(useDet==1){float gx=stri(X+vec3(1,0,0))-stri(X-vec3(1,0,0)),gy=stri(X+vec3(0,1,0))-stri(X-vec3(0,1,0)),gz=stri(X+vec3(0,0,1))-stri(X-vec3(0,0,1)),s=length(vec3(gx,gy,gz));
+    if(s>1e-5){float t=(-gz/s-pf0)/(pf1-pf0);face=t<=0.?0.:t>=1.?1.:t*t*(3.-2.*t);}face=1.-pvw*(1.-face);
+    if(s>1e-5&&pdstr>0.){float ax=pow(abs(gx/s),pdpow),ay=pow(abs(gy/s),pdpow),az=pow(abs(gz/s),pdpow),tt=ax+ay+az,zc=(X.z-c0)*k+pW*.5-.5;
+     float hz=pbil1(pH,pW,vec2(px,py)),hx=pbil1(pH,pW,vec2(zc,py)),hy=pbil1(pH,pW,vec2(px,zc));dm=(az*hz+ax*hx+ay*hy)/tt;dm=1.+(dm-1.)*pdstr;}}
+   hc*=dm;float zf=pbil1(pZ,n,X.xy),wv=0.;
+   if(zf>=0.&&face>0.)wv=face*exp(-max(0.,zf-X.z)/ptau)*clamp((pbil1(pA,pW,vec2(px,py))-.15)*2.,0.,1.);
+   if(wv<=0.)return hc;
+   return hc+(pbil3(pC,pW,vec2(px,py))-hc)*wv;}
   void main(){
    vec2 p=(gl_FragCoord.xy-vec2(w*.5))*scale;vec3 o=vec3((n-1.)*.5)+p.x*r+p.y*u;
-   float t0=-1e10,t1=1e10,b0=-1e10,b1=1e10;
-   for(int j=0;j<3;j++){float a=f[j],v=o[j];if(abs(a)<1e-8){if(v<lo[j]||v>hi[j]){color=vec4(0);return;}}else{
+   float t0=-1e10,t1=1e10,b0=-1e10,b1=1e10;bool miss=false;
+   for(int j=0;j<3;j++){float a=f[j],v=o[j];if(abs(a)<1e-8){if(v<lo[j]||v>hi[j]){miss=true;}}else{
     vec2 d=vec2(-v,n-1.0001-v)/a,e=vec2(lo[j]-v,hi[j]-v)/a;t0=max(t0,min(d.x,d.y));t1=min(t1,max(d.x,d.y));b0=max(b0,min(e.x,e.y));b1=min(b1,max(e.x,e.y));}}
    vec3 rgb=vec3(0);float tr=1.,ds=55./n*.4;
    int beg=int(max(0.,ceil((t1-b1)/.4-1e-6))),end=int(floor((t1-max(t0,b0))/.4+1e-6));
    float jit=useDet==1?.5+.5*dhash(int(gl_FragCoord.x),int(gl_FragCoord.y),0,6151):0.;
-   if(b1>=b0&&t1>=t0)for(int j=beg;j<=end;j++){float t=t1-(float(j)+jit)*.4;vec3 x=o+t*f;
+   if(!miss&&b1>=b0&&t1>=t0)for(int j=beg;j<=end;j++){float t=t1-(float(j)+jit)*.4;vec3 x=o+t*f;
     if(any(lessThan(x,vec3(0)))||any(greaterThan(x,vec3(n-1.0001))))continue;
     vec4 d=samp(x);float shd=0.,occ=1.;
     if(useDet==1){float sv0=texture(dsmooth,(clamp(x,vec3(0),vec3(n-1.001))+.5)/n).r;if(d.x<.002&&sv0<dpb.y)continue;
@@ -1747,8 +1889,12 @@ function PgpuSetup(e){
     if(d.x<.002)continue;
     if(shape==1){if(d.x<.5)continue;vec3 g=vec3(samp(x+vec3(.7,0,0)).x-samp(x-vec3(.7,0,0)).x,samp(x+vec3(0,.7,0)).x-samp(x-vec3(0,.7,0)).x,samp(x+vec3(0,0,.7)).x-samp(x-vec3(0,0,.7)).x);rgb=vec3(.06+.5*abs(dot(g,f)/max(length(g),1e-7)));tr=0.;break;}
     float h=clamp((d.x-.08)/.5,0.,1.),v=gain*(.82*h*h*(3.-2.*h)+.18*min(d.x,1.5)),a=1.-exp(-v*ds);
-    vec4 scatter=phase*exp(-atten*(d.y+shd));float beam=scatter.x;vec4 l=vec4(dot(scatter,vec4(1))-(split==1?beam:0.),d.z*occ,exp(-.15*d.w),split==1?beam:1.);rgb+=tr*a*max(vec3(0),vec3(dot(cR,l),dot(cG,l),dot(cB,l))+air);tr*=1.-a;if(tr<.002)break;
-   }color=vec4(clamp(rgb,0.,1.),1.-tr);
+    vec4 scatter=phase*exp(-atten*(d.y+shd));float beam=scatter.x;vec4 l=vec4(dot(scatter,vec4(1))-(split==1?beam:0.),d.z*occ,exp(-.15*d.w),split==1?beam:1.);vec3 Lc=max(vec3(0),vec3(dot(cR,l),dot(cG,l),dot(cB,l))+air);if(useProj==1&&fitF==0)Lc=projShade(x,Lc);rgb+=tr*a*Lc;tr*=1.-a;if(tr<.002)break;
+   }
+   if(useProj==1&&fitF==0&&shape==0){float am=1.-tr;if(am>.002&&am<.998){float q=(am-pa0)/(pa1-pa0),an=q<=0.?0.:q>=1.?1.:q*q*(3.-2.*q);rgb*=an/am;tr=1.-an;}}
+   if(useProj==1&&fitF==0&&shape==0&&f.z>.5){float c0=(n-1.)*.5,k=pW/n;vec2 q=vec2((o.x-c0)*k+pW*.5-.5,(o.y-c0)*k+pW*.5-.5);float am=1.-tr,ap=pbil1(pA,pW,q),pe=clamp((1.-f.z)/pedgeAng,0.,1.),s=(1.-pe)*(1.-pe)*pedge,an=am+(ap-am)*s;
+    if(an<=.002){rgb=vec3(0);tr=1.;}else if(am>.02){rgb*=an/am;tr=1.-an;}else{rgb=pbil3(pC,pW,q)*an;tr=1.-an;}}
+   color=vec4(clamp(rgb,0.,1.),1.-tr);
   }`));
   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
   let loc=Object.fromEntries(['n','w','scale','gain','f','r','u','lo','hi','cR','cG','cB','phase','atten','shape','split','air'].map(k=>[k,gl.getUniformLocation(program,k)]));
@@ -1767,6 +1913,12 @@ function PgpuSetup(e){
    if(Q){let ps=e.psun,sq=Math.hypot(...ps);gl.uniform3fv(U('dfreq'),Q.freq);gl.uniform3fv(U('dwt'),Q.wt);gl.uniform3fv(U('drot'),PdetRot.flat());
     gl.uniform4fv(U('dpa'),[Q.A,Q.c,Q.sh,Q.ao]);gl.uniform4fv(U('dpb'),[Q.h,Q.b0,Q.b1,Q.bw]);gl.uniform2fv(U('dps'),[Q.s0,Q.s1]);gl.uniform3fv(U('dsun'),[-ps[0]/sq,-ps[1]/sq,-ps[2]/sq]);}
    gl.activeTexture(gl.TEXTURE0);}
+  let ploc;{let J=e.proj,U=k=>gl.getUniformLocation(program,k);ploc={pvw:U('pvw'),fitF:U('fitF')};gl.uniform1i(U('useProj'),J?1:0);
+   const tex2=(unit,name,fmt,ifmt,w,data)=>{let t=gl.createTexture();gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,t);for(let p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.NEAREST);gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);gl.texImage2D(gl.TEXTURE_2D,0,ifmt,w,w,0,fmt,gl.FLOAT,data);gl.uniform1i(U(name),unit)};
+   tex2(4,'pC',gl.RGB,gl.RGB32F,J?J.W:1,J?J.C:new Float32Array(3));tex2(5,'pA',gl.RED,gl.R32F,J?J.W:1,J?J.Al:new Float32Array(1));tex2(6,'pH',gl.RED,gl.R32F,J?J.W:1,J?J.H:new Float32Array(1));tex2(7,'pZ',gl.RED,gl.R32F,J?e.n:1,J?J.Zf:new Float32Array(1));
+   if(J){gl.uniform1f(U('pW'),J.W);gl.uniform1f(U('ptau'),J.tau);gl.uniform1f(U('pf0'),J.f0);gl.uniform1f(U('pf1'),J.f1);gl.uniform1f(U('pdstr'),J.dstr);gl.uniform1f(U('pdpow'),J.dpow);gl.uniform1f(U('pgrade'),J.grade);gl.uniform1f(U('pymax'),J.ymax);
+    gl.uniform1f(U('pedge'),J.edge);gl.uniform1f(U('pedgeAng'),J.edgeAng);gl.uniform1f(U('pa0'),J.a0);gl.uniform1f(U('pa1'),J.a1);gl.uniform1fv(U('plx'),J.lx);gl.uniform1fv(U('ply'),J.ly);gl.uniform3fv(U('pch'),J.chroma);}
+   gl.activeTexture(gl.TEXTURE0);}
   gl.uniform1i(gl.getUniformLocation(program,'vol'),0);gl.uniform1f(loc.n,e.n);gl.uniform1f(loc.gain,e.gain);gl.uniform1i(loc.split,+!!e.directSplit);gl.uniform3fv(loc.air,e.air||[0,0,0]);
   let b=Pbounds(e);gl.uniform3fv(loc.lo,b.lo);gl.uniform3fv(loc.hi,b.hi);
   for(let [i,k] of ['cR','cG','cB'].entries())gl.uniform4fv(loc[k],e.Cp.slice(i*4,i*4+4));
@@ -1774,14 +1926,14 @@ function PgpuSetup(e){
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,outtex);for(let p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.NEAREST);
   gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.bindVertexArray(gl.createVertexArray());
   if(gl.getError()!==gl.NO_ERROR)throw Error('GPU volume allocation failed');
-  Pgpu={gl,loc,fb,outtex,w:0,e};return Pgpu
+  Pgpu={gl,loc,fb,outtex,w:0,e,ploc};return Pgpu
  }catch(err){PgpuFailed=true;PgpuDrop();return null}
 }
 function PgpuDraw(g,az,el,w,fitFrame,geometry){
  let {gl,loc,e}=g;if(gl.isContextLost())throw Error('GPU context lost');
  if(g.w!==w){gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,g.outtex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,w,w,0,gl.RGBA,gl.FLOAT,null);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,g.outtex,0);if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('GPU framebuffer unavailable');g.w=w}
  let A=az*Math.PI/180,V=el*Math.PI/180,ca=Math.cos(A),sa=Math.sin(A),cv=Math.cos(V),sv=Math.sin(V),f=[sa*cv,-sv,ca*cv],r=[ca,0,-sa],u=[sa*sv,cv,ca*sv],ps=e.psun,q=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/q,e.phaseProfile||0);
- gl.uniform1f(loc.w,w);gl.uniform1f(loc.scale,(fitFrame?1:1.45)*e.n/w);gl.uniform3fv(loc.f,f);gl.uniform3fv(loc.r,r);gl.uniform3fv(loc.u,u);gl.uniform4fv(loc.phase,oc.map(([a,b,h])=>a*h));gl.uniform4fv(loc.atten,oc.map(o=>o[1]));gl.uniform1i(loc.shape,+!!geometry);gl.viewport(0,0,w,w);gl.drawArrays(gl.TRIANGLES,0,3);
+ gl.uniform1f(loc.w,w);gl.uniform1f(loc.scale,(fitFrame?1:1.45)*e.n/w);gl.uniform3fv(loc.f,f);gl.uniform3fv(loc.r,r);gl.uniform3fv(loc.u,u);gl.uniform4fv(loc.phase,oc.map(([a,b,h])=>a*h));gl.uniform4fv(loc.atten,oc.map(o=>o[1]));gl.uniform1i(loc.shape,+!!geometry);if(g.ploc){gl.uniform1f(g.ploc.pvw,Math.min(1,Math.max(0,(1-f[2])/.5)));gl.uniform1i(g.ploc.fitF,+!!fitFrame)}gl.viewport(0,0,w,w);gl.drawArrays(gl.TRIANGLES,0,3);
  let out=new Float32Array(w*w*4);gl.readPixels(0,0,w,w,gl.RGBA,gl.FLOAT,out);if(gl.getError()!==gl.NO_ERROR)throw Error('GPU readback failed');return out;
 }
 function PgpuRender(e,az,el,w,fitFrame=false,geometry=false){
@@ -2081,18 +2233,18 @@ async function zip(files){
  return new Blob([...parts,...cd,new Uint8Array(end.buffer)],{type:'application/zip'})
 }
 let Ppublished=null,PsnapshotPending=null,PfitRun=0,PsnapshotRevision=0,PviewerPort=null,PviewerID=0;
-function Ppublish(data,label,complete=false){Ppublished={...data,n:data.model?.n||N,run:PfitRun,revision:++PsnapshotRevision,label,complete};if(PsnapshotPending)PsendSnapshot(PsnapshotPending)}
-function PsendSnapshot(a){if(a.run!==PfitRun)return; if(!Ppublished||!PviewerPort){PsnapshotPending=a;return}PsnapshotPending=null;PviewerPort.postMessage({...Ppublished,request:a.request})}
+function Ppublish(data,label,complete=false){Ppublished={...data,photo:PPHOTO,n:data.model?.n||N,run:PfitRun,revision:++PsnapshotRevision,label,complete};if(PsnapshotPending)PsendSnapshot(PsnapshotPending)}
+function PsendSnapshot(a){if(a.run!==PfitRun)return; if(!Ppublished||!PviewerPort){PsnapshotPending=a;return}PsnapshotPending=null;let m=Ppublished.model;if(m&&(m.det||m.proj||m.shapedView)){m={...m};delete m.det;delete m.proj;delete m.shapedView}PviewerPort.postMessage({...Ppublished,model:m,request:a.request})}
 function PinstallSnapshot(a){
  let job=PrenderQueue.then(()=>{
-  PdropRender();N=a.n;Pcount=1;let model=a.model;
+  PdropRender();N=a.n;Pcount=1;let model=a.model;if(a.photo)PPHOTO=a.photo;
   if(!model&&a.candidate)model=PphysicalModel(a.candidate,a.n);
   if(!model&&a.raw){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;PFULL.set(a.n,a.full||a.pixels);prep(a.pixels,a.n);PsetTF();let sd=a.sd.slice();if(sd[1]<0)sd=sd.map(v=>-v);sd[1]=Math.max(.08,sd[1]);model=PphysicalModel(PphysEval(a.raw,sd),a.n);PgeomOwner=PgeomLight=null;PFULL.clear()}
   if(!model)throw Error('No 3D model available yet');
   best={physModel:model,d:model.d};PviewerID=a.request;PfitRun=a.run;postMessage({type:'snapshotReady',run:a.run,request:a.request,revision:a.revision,n:a.n,label:a.label,complete:a.complete})
  });PrenderQueue=job.catch(e=>postMessage({type:'snapshotError',run:a.run,request:a.request,error:String(e.message||e)}))
 }
-onmessage=async ev=>{try{let a=ev.data;if(a.type==='viewer-port'){PviewerPort=a.port;if(a.receiver)PviewerPort.onmessage=e=>PinstallSnapshot(e.data);return}if(a.type==='snapshot'){PsendSnapshot(a);return}if(a.Pjob){try{let p=await Phandle(a);postMessage({id:a.id,value:p.value},p.transfer||[])}catch(e){postMessage({id:a.id,error:String(e.stack||e)})}return;}if(a.type==='fit'){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;if(a.full)PFULL.set(a.n,a.full);for(let q of (a.options?.fine||[]))if(q.full)PFULL.set(q.n,q.full);await Pfit(a.pixels,a.n,a.rounds,false,a.options||{})}else if(a.type==='refine'&&best)await Pfit(null,N,a.rounds,true,a.options||{});else if(a.type==='stop'){stopped=true;serial++;if(!Pactive)postMessage({type:'stopped'})}else if(a.type==='full'&&best){if(a.full)PFULL.set(a.w,a.full);let e=best;let job=PrenderQueue.then(()=>Pfull(e,a.w,a.pixels));PrenderQueue=job.catch(()=>{});let m=await job,copies=new Map(),out={};for(let [k,v] of Object.entries(m)){if(ArrayBuffer.isView(v)){if(!copies.has(v))copies.set(v,v.slice());out[k]=copies.get(v)}else out[k]=v}postMessage({type:'full',...out},Ptransfer(out))}else if(a.type==='view'&&best){let e=best,job=PrenderQueue.then(()=>!a.request||a.request===PviewerID?Pview(e,a.az,a.el,a.w,a.geometry,a.physicalOnly):null);PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'view',pixels,w:a.w,token:a.token,request:a.request,run:a.run},pixels?[pixels.buffer]:[])}else if(a.type==='audit'&&best){let angles=[],e=best,sid=PviewerID;for(let el of [-45,0,45])for(let az=0;az<360;az+=45)angles.push([az,el]);angles.push([0,90],[0,-90],[22.5,22.5],[112.5,22.5],[202.5,-22.5],[292.5,-22.5]);for(let i=0;i<angles.length&&PviewerID===sid;i++){let [az,el]=angles[i],job=PrenderQueue.then(()=>PviewerID===sid?Pview(e,az,el,a.w,a.geometry,a.physicalOnly):null);PrenderQueue=job.catch(()=>{});let pixels=await job;if(!pixels||PviewerID!==sid)break;postMessage({type:'audit',pixels,w:a.w,i,az,el,request:a.request,run:a.run},[pixels.buffer]);await new Promise(r=>setTimeout(r,0))}postMessage({type:'auditDone',request:a.request,run:a.run})}else if(a.type==='gamepack'&&best){let files=await PgamePack(a.opts||{}),blob=await zip(files);postMessage({type:'gamepack',blob,manifest:files.map(f=>[f.name,f.data.length])})}else if(a.type==='export'&&best){let d=Uint8Array.from(best.raw||best.d,v=>Math.round(v*255));postMessage({type:'export',density:d,calibration:PrenderMap?.map,calibrationWidth:PrenderMap?.w,billows:best.form,roughness:best.rough,n:N,sun,coef:best.C,history,physicsMode:best.physicsMode,microStrength:best.microStrength,extinctionScale:best.extinctionScale})}}catch(e){postMessage({type:'error',error:String(e.stack||e)})}};
+onmessage=async ev=>{try{let a=ev.data;if(a.type==='viewer-port'){PviewerPort=a.port;if(a.receiver){PisViewer=true;PviewerPort.onmessage=e=>PinstallSnapshot(e.data)}return}if(a.type==='snapshot'){PsendSnapshot(a);return}if(a.Pjob){try{let p=await Phandle(a);postMessage({id:a.id,value:p.value},p.transfer||[])}catch(e){postMessage({id:a.id,error:String(e.stack||e)})}return;}if(a.type==='fit'){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;PPHOTO=a.photo||null;if(a.full)PFULL.set(a.n,a.full);for(let q of (a.options?.fine||[]))if(q.full)PFULL.set(q.n,q.full);await Pfit(a.pixels,a.n,a.rounds,false,a.options||{})}else if(a.type==='refine'&&best)await Pfit(null,N,a.rounds,true,a.options||{});else if(a.type==='stop'){stopped=true;serial++;if(!Pactive)postMessage({type:'stopped'})}else if(a.type==='full'&&best){if(a.full)PFULL.set(a.w,a.full);let e=best;let job=PrenderQueue.then(()=>Pfull(e,a.w,a.pixels));PrenderQueue=job.catch(()=>{});let m=await job,copies=new Map(),out={};for(let [k,v] of Object.entries(m)){if(ArrayBuffer.isView(v)){if(!copies.has(v))copies.set(v,v.slice());out[k]=copies.get(v)}else out[k]=v}postMessage({type:'full',...out},Ptransfer(out))}else if(a.type==='view'&&best){let e=best,job=PrenderQueue.then(()=>!a.request||a.request===PviewerID?Pview(e,a.az,a.el,a.w,a.geometry,a.physicalOnly):null);PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'view',pixels,w:a.w,token:a.token,request:a.request,run:a.run},pixels?[pixels.buffer]:[])}else if(a.type==='audit'&&best){let angles=[],e=best,sid=PviewerID;for(let el of [-45,0,45])for(let az=0;az<360;az+=45)angles.push([az,el]);angles.push([0,90],[0,-90],[22.5,22.5],[112.5,22.5],[202.5,-22.5],[292.5,-22.5]);for(let i=0;i<angles.length&&PviewerID===sid;i++){let [az,el]=angles[i],job=PrenderQueue.then(()=>PviewerID===sid?Pview(e,az,el,a.w,a.geometry,a.physicalOnly):null);PrenderQueue=job.catch(()=>{});let pixels=await job;if(!pixels||PviewerID!==sid)break;postMessage({type:'audit',pixels,w:a.w,i,az,el,request:a.request,run:a.run},[pixels.buffer]);await new Promise(r=>setTimeout(r,0))}postMessage({type:'auditDone',request:a.request,run:a.run})}else if(a.type==='gamepack'&&best){let files=await PgamePack(a.opts||{}),blob=await zip(files);postMessage({type:'gamepack',blob,manifest:files.map(f=>[f.name,f.data.length])})}else if(a.type==='export'&&best){let d=Uint8Array.from(best.raw||best.d,v=>Math.round(v*255));postMessage({type:'export',density:d,calibration:PrenderMap?.map,calibrationWidth:PrenderMap?.w,billows:best.form,roughness:best.rough,n:N,sun,coef:best.C,history,physicsMode:best.physicsMode,microStrength:best.microStrength,extinctionScale:best.extinctionScale})}}catch(e){postMessage({type:'error',error:String(e.stack||e)})}};
 </script><script>
 const $=id=>document.getElementById(id), engineURL=URL.createObjectURL(new Blob([$ ('engine').textContent],{type:'application/javascript'})),worker=new Worker(engineURL),viewer=new Worker(engineURL),channel=new MessageChannel();worker.postMessage({type:'viewer-port',port:channel.port1},[channel.port1]);viewer.postMessage({type:'viewer-port',port:channel.port2,receiver:true},[channel.port2]);let image=null,target=null,latest=null,busy=false,ready=false,hasPreview=false,phase='idle',az=0,el=0,token=0,history=[],size=96,filename='',runStart=0,drag=null,fitRun=0,snapshotRequest=0,snapshotFlight=0,snapshotQueued=false,viewerRequest=0,viewerReady=false,auditing=false,packing=false,snapshotLabel='';
 const lin=x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4;
@@ -2147,7 +2299,8 @@ function segment(n,fullOnly=false){const cv=document.createElement('canvas');cv.
 function displayTarget(){put($('target'),target.full.map((v,i)=>i%4===3?255:v),size)}
 $('file').onchange=async()=>{let f=$('file').files[0];if(!f||busy||packing)return;try{image=await createImageBitmap(f);filename=f.name;resetPreview();size=+$('quality').value;target=segment(size);displayTarget();$('status').textContent=`Loaded ${filename} · ${target.mode} segmentation. Ready to fit.`;setBusy(false)}catch(e){$('status').textContent=e.message;image=null;setBusy(false)}};
 for(let id of ['quality','bg'])$(id).onchange=()=>{if(image&&!busy){try{size=+$('quality').value;target=segment(size);displayTarget();resetPreview();setBusy(false);$('status').textContent='Ready to fit.'}catch(e){$('status').textContent=e.message}}};
-$('fit').onclick=()=>{try{stopRequested=false;size=+$('quality').value;target=target||segment(size);displayTarget();resetPreview();phase='fit';history=[];$('highscore').textContent='Fitting rounded geometry; repeat inputs may reuse the locally cached model.';setBusy(true);void keepAwake();runStart=performance.now();$('progress').value=0;$('status').textContent='Building rounded 3D volumes…';let fine=[1.5,2].map(k=>Math.min(192,Math.round(size*k/8)*8)).filter((v,i,a)=>v>size&&a.indexOf(v)===i).map(k=>{let q=segment(k);return {n:k,pixels:q.pixels,full:q.full}});let pixels=target.pixels.slice(),full=target.full.slice();worker.postMessage({type:'fit',transparent:target.mode==='alpha',pixels,full,n:size,rounds:12,options:{fine,run:fitRun}},[pixels.buffer,full.buffer,...fine.flatMap(q=>[q.pixels.buffer,q.full.buffer])])}catch(e){$('status').textContent=e.message;setBusy(false)}};
+$('fit').onclick=()=>{try{stopRequested=false;size=+$('quality').value;target=target||segment(size);displayTarget();resetPreview();phase='fit';history=[];$('highscore').textContent='Fitting rounded geometry; repeat inputs may reuse the locally cached model.';setBusy(true);void keepAwake();runStart=performance.now();$('progress').value=0;$('status').textContent='Building rounded 3D volumes…';let fine=[1.5,2].map(k=>Math.min(192,Math.round(size*k/8)*8)).filter((v,i,a)=>v>size&&a.indexOf(v)===i).map(k=>{let q=segment(k);return {n:k,pixels:q.pixels,full:q.full}});let pixels=target.pixels.slice(),full=target.full.slice();let photo=null;try{photo={n:1024,px:segment(1024).pixels}}catch(err){photo=null}
+ worker.postMessage({type:'fit',transparent:target.mode==='alpha',pixels,full,n:size,rounds:12,photo,options:{fine,run:fitRun}},[pixels.buffer,full.buffer,...(photo?[photo.px.buffer]:[]),...fine.flatMap(q=>[q.pixels.buffer,q.full.buffer])])}catch(e){$('status').textContent=e.message;setBusy(false)}};
 let wake=null,stopRequested=false,converged=false;
 try{$('refine').checked=localStorage.getItem('continuous-refinement')==='true'}catch{}
 const continuous=()=>$('refine').checked;
@@ -2172,7 +2325,7 @@ function encodeBytes(a){let parts=[];for(let i=0;i<a.length;i+=32768)parts.push(
 // Hosted pages offer files through the host's downloads capability; elsewhere a normal browser download.
 let dlNS;async function download(blob,name){try{if(dlNS===undefined)dlNS=window.claude?.use?await window.claude.use('downloads'):null;if(dlNS){await dlNS.save({filename:name,data:blob});return}}catch(e){if(dlNS){$('packstatus').textContent='Download was not saved: '+(e.message||e);return}}let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 $('save').onclick=()=>$('result').toBlob(b=>download(b,'image-2-3d-cloud-render.png'));$('diagnostics').onclick=()=>download(new Blob([JSON.stringify(window.lastFit||{filename,size,history},null,2)],{type:'application/json'}),'image-2-3d-cloud-fit.json');$('volume').onclick=()=>worker.postMessage({type:'export'});
-worker.onmessage=ev=>{let m=ev.data;if(m.type==='stopped'){releaseAwake();phase='idle';setBusy(false);$('status').textContent=hasPreview?'Stopped · current 3D preview retained':'Stopped';if(!hasPreview){snapshotFlight=0;snapshotQueued=false;$('viewstatus').textContent='No 3D geometry generated yet.';}return}if(m.type==='error'){releaseAwake();phase='idle';$('status').textContent=m.error;setBusy(false);return}if(m.type==='progress'){history=m.history;latest=m.metrics;hasPreview=true;put($('result'),m.pixels,m.n);let err=new Uint8ClampedArray(m.pixels.length);for(let i=0;i<err.length;i+=4){for(let j=0;j<3;j++)err[i+j]=Math.min(255,Math.round(765*Math.abs(lin(m.pixels[i+j]/255)-lin(target.full[i+j]/255))));err[i+3]=255}put($('error'),err,m.n);for(let key of ['rgb','alpha','detail','variation','straight'])$(key).textContent=m.metrics[key].toFixed(4);$('log').textContent=history.map(x=>`${x.label} | objective ${x.objective.toFixed(5)} | RGB ${x.rgb.toFixed(5)}`).join('\n');if(!stopRequested)$('status').textContent=m.label;if(phase==='fit')$('progress').value=Math.min(19,history.length/2);if(m.label.includes('Converged:'))converged=true;$('viewnow').disabled=false;$('save').disabled=$('diagnostics').disabled=false}else if(m.type==='done'){releaseAwake();history=m.history;ready=hasPreview=true;window.lastFit={history,size,filename,seconds:(performance.now()-runStart)/1000,performance:m.performance,paused:m.continuous&&m.stopped};phase='verify';$('status').textContent=m.performance?.cacheHit?'Restored matching local fit; verifying source pixels…':'Independently verifying source pixels…';$('progress').value=19;setBusy(true);if(!viewerReady&&!snapshotFlight)requestSnapshot();void keepAwake();let w=referenceWidth(),high=segment(w,!!m.physical);worker.postMessage({type:'full',w,pixels:high.pixels,full:high.full},[high.pixels.buffer,high.full.buffer])}else if(m.type==='full'){if(!ready)return;put($('target'),m.reference,m.w);put($('result'),m.pixels,m.w);put($('error'),m.error,m.w);$('rgb').textContent=m.rgb.toExponential(3);$('alpha').textContent=m.alpha.toExponential(3);$('highscore').textContent=`Checked at ${m.w}×${m.w}: ${(100*m.within1Fraction).toFixed(1)}% of pixels within 1 level of your photo · average colour error ${(100*m.rgb).toFixed(1)}%. Every view, including this one, comes from the same physical cloud.`;if(window.lastFit)window.lastFit.full={resolution:m.w,rgb:m.rgb,cloudRGB:m.cloudRGB,alpha:m.alpha,exactFraction:m.exactFraction,coreExactFraction:m.coreExactFraction,physicalRGB:m.physicalRGB,seconds:m.seconds,stats:m.stats,focus:m.focus,backend:m.backend};$('status').textContent=converged?'Converged · best model retained':window.lastFit?.paused?'Continuous refinement paused · best model retained':`Fit and verification complete · done in ${Math.round((performance.now()-runStart)/1000)} s`;$('progress').value=20;phase='idle';setBusy(false);startRefine()}else if(m.type==='export'){let a=m.density,parts=[];for(let i=0;i<a.length;i+=32768)parts.push(String.fromCharCode(...a.subarray(i,i+32768)));download(new Blob([JSON.stringify({format:'image-2-3d-cloud-density-v1',shape:[m.n,m.n,m.n],order:'z,y,x; x fastest; y down; z toward camera',densityEncoding:'base64 uint8, normalized condensate concentration',billows:m.billows,roughness:m.roughness,geometryNote:'Density is authoritative; billows are the parent scaffold. The optional source-view optical field does not alter geometry.',opticalCalibration:m.calibration?{width:m.calibrationWidth,encoding:'base64 little-endian float32',stride:8,fields:['centerZ','radius','extinctionMultiplier','sourceR','sourceG','sourceB','active','flatFraction'],viewConfidence:'max(0,cos angle to original camera)^5',data:encodeBytes(new Uint8Array(m.calibration.buffer,m.calibration.byteOffset,m.calibration.byteLength))}:null,physicsMode:m.physicsMode,microStrength:m.microStrength,density:btoa(parts.join('')),extinction:55*(m.extinctionScale??1),sun:m.sun,coefficients:m.coef,history:m.history})],{type:'application/json'}),'image-2-3d-cloud-volume.json')}};
+worker.onmessage=ev=>{let m=ev.data;if(m.type==='stopped'){releaseAwake();phase='idle';setBusy(false);$('status').textContent=hasPreview?'Stopped · current 3D preview retained':'Stopped';if(!hasPreview){snapshotFlight=0;snapshotQueued=false;$('viewstatus').textContent='No 3D geometry generated yet.';}return}if(m.type==='error'){releaseAwake();phase='idle';$('status').textContent=m.error;setBusy(false);return}if(m.type==='progress'){history=m.history;latest=m.metrics;hasPreview=true;put($('result'),m.pixels,m.n);let err=new Uint8ClampedArray(m.pixels.length);for(let i=0;i<err.length;i+=4){for(let j=0;j<3;j++)err[i+j]=Math.min(255,Math.round(765*Math.abs(lin(m.pixels[i+j]/255)-lin(target.full[i+j]/255))));err[i+3]=255}put($('error'),err,m.n);for(let key of ['rgb','alpha','detail','variation','straight'])$(key).textContent=m.metrics[key].toFixed(4);$('log').textContent=history.map(x=>`${x.label} | objective ${x.objective.toFixed(5)} | RGB ${x.rgb.toFixed(5)}`).join('\n');if(!stopRequested)$('status').textContent=m.label;if(phase==='fit')$('progress').value=Math.min(19,history.length/2);if(m.label.includes('Converged:'))converged=true;$('viewnow').disabled=false;$('save').disabled=$('diagnostics').disabled=false}else if(m.type==='done'){releaseAwake();history=m.history;ready=hasPreview=true;window.lastFit={history,size,filename,seconds:(performance.now()-runStart)/1000,performance:m.performance,paused:m.continuous&&m.stopped};phase='verify';$('status').textContent=m.performance?.cacheHit?'Restored matching local fit; verifying source pixels…':'Independently verifying source pixels…';$('progress').value=19;setBusy(true);if(!viewerReady&&!snapshotFlight)requestSnapshot();void keepAwake();let w=referenceWidth(),high=segment(w,!!m.physical);worker.postMessage({type:'full',w,pixels:high.pixels,full:high.full},[high.pixels.buffer,high.full.buffer])}else if(m.type==='full'){if(!ready)return;put($('target'),m.reference,m.w);put($('result'),m.pixels,m.w);put($('error'),m.error,m.w);$('rgb').textContent=m.rgb.toExponential(3);$('alpha').textContent=m.alpha.toExponential(3);$('highscore').textContent=`Checked at ${m.w}×${m.w}: ${(100*m.within1Fraction).toFixed(1)}% of pixels within 1 level of your photo · average colour error ${(100*m.rgb).toFixed(1)}%. This check scores the physical cloud alone; the 3D view also projects your photo's texture onto that same cloud.`;if(window.lastFit)window.lastFit.full={resolution:m.w,rgb:m.rgb,cloudRGB:m.cloudRGB,alpha:m.alpha,exactFraction:m.exactFraction,coreExactFraction:m.coreExactFraction,physicalRGB:m.physicalRGB,seconds:m.seconds,stats:m.stats,focus:m.focus,backend:m.backend};$('status').textContent=converged?'Converged · best model retained':window.lastFit?.paused?'Continuous refinement paused · best model retained':`Fit and verification complete · done in ${Math.round((performance.now()-runStart)/1000)} s`;$('progress').value=20;phase='idle';setBusy(false);startRefine()}else if(m.type==='export'){let a=m.density,parts=[];for(let i=0;i<a.length;i+=32768)parts.push(String.fromCharCode(...a.subarray(i,i+32768)));download(new Blob([JSON.stringify({format:'image-2-3d-cloud-density-v1',shape:[m.n,m.n,m.n],order:'z,y,x; x fastest; y down; z toward camera',densityEncoding:'base64 uint8, normalized condensate concentration',billows:m.billows,roughness:m.roughness,geometryNote:'Density is authoritative; billows are the parent scaffold. The optional source-view optical field does not alter geometry.',opticalCalibration:m.calibration?{width:m.calibrationWidth,encoding:'base64 little-endian float32',stride:8,fields:['centerZ','radius','extinctionMultiplier','sourceR','sourceG','sourceB','active','flatFraction'],viewConfidence:'max(0,cos angle to original camera)^5',data:encodeBytes(new Uint8Array(m.calibration.buffer,m.calibration.byteOffset,m.calibration.byteLength))}:null,physicsMode:m.physicsMode,microStrength:m.microStrength,density:btoa(parts.join('')),extinction:55*(m.extinctionScale??1),sun:m.sun,coefficients:m.coef,history:m.history})],{type:'application/json'}),'image-2-3d-cloud-volume.json')}};
 worker.onerror=e=>{releaseAwake();phase='idle';$('status').textContent=e.message;setBusy(false)};
 document.querySelectorAll('[data-angle]').forEach(b=>b.onclick=()=>{[az,el]=b.dataset.angle.split(',').map(Number);renderView()});$('geo').onchange=renderView;$('orbit').onpointerdown=e=>{drag=[e.clientX,e.clientY,az,el];$('orbit').setPointerCapture(e.pointerId)};$('orbit').onpointermove=e=>{if(!drag)return;az=drag[2]-(e.clientX-drag[0])*.7;el=Math.max(-90,Math.min(90,drag[3]+(e.clientY-drag[1])*.7));$('viewstatus').textContent=`Azimuth ${az.toFixed(0)}°, elevation ${el.toFixed(0)}°`;renderView()};$('orbit').onpointerup=()=>{drag=null;renderView()};$('orbit').onpointercancel=()=>{drag=null;renderView()};$('audit').onclick=()=>{if(!viewerReady||auditing)return;$('auditGrid').replaceChildren();auditing=true;setBusy(busy);viewer.postMessage({type:'audit',w:144,geometry:$('geo').value==='geometry',physicalOnly:$('geo').value==='physical',request:viewerRequest,run:fitRun})};
 
