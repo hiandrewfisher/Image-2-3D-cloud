@@ -517,10 +517,10 @@ function BshellModel(base,u){
  return e
 }
 function BshellStep(e,dir,amp){
- let f=e.anchor||e.field,n=N,nn=n*n,old=e.offset||new Float32Array(f.d.length),u=old.slice(),cap=Math.max(.85,n/96*1.65);
+ let f=e.anchor||e.field,n=N,nn=n*n,old=e.offset||new Float32Array(f.d.length),u=old.slice(),cap=Math.max(1.7,n/96*3.3);
  for(let z=1;z<n-1;z++)for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){
   let i=z*nn+y*n+x,p=f.owner[i];if(p<0)continue;
-  let limit=Math.min(cap,e.form[p].r*.28);
+  let limit=Math.min(cap,e.form[p].r*.45);
   if(Math.abs(f.sdf[i])>limit+.70)continue;
   let mean=(dir[i-1]+dir[i+1]+dir[i-n]+dir[i+n]+dir[i-nn]+dir[i+nn])/6,
       delta=amp*(.74*dir[i]+.26*mean);
@@ -537,7 +537,7 @@ async function BshellFit(e,steps,tick,valid){
  for(let i=0;i<steps;i++){
   await tick();if(!valid())return e;
   let g=inverseGradient({...e,d:e.raw}),f=e.anchor||e.field;
-  for(let j=0;j<g.length;j++){let q=f.owner[j];if(q<0||Math.abs(f.sdf[j])>Math.min(N/96*1.65,e.form[q].r*.28)+.7)g[j]=0;else g[j]*=f.blend[j];}
+  for(let j=0;j<g.length;j++){let q=f.owner[j];if(q<0||Math.abs(f.sdf[j])>Math.min(N/96*3.3,e.form[q].r*.45)+.7)g[j]=0;else g[j]*=f.blend[j];}
   let step=i<steps*.5?Math.max(2,Math.round(N/48)):1,dir=compactDirection(e,g,step,i%step,false),old=e,b=BshellModel(e,BshellStep(e,dir,amp));if(BshellBetter(e,b))e=b;else{b=BshellModel(e,BshellStep(e,dir,amp*.38));if(BshellBetter(e,b))e=b;}
   if(e===old){stale++;amp=Math.max(.18,amp*.82)}else{stale=0;amp=Math.min(1.05,amp*1.05)}
   best=e;report(e,`Bounded surface detail ${i+1}/${steps} · fixed parent support · ${e===old?'held':'improved'}`);
@@ -682,7 +682,7 @@ async function Pfit(pixels,n,rounds,refine,options={}){
   if(best?.physModel){D=best.d;coef=best.C;completed=true}return
  }
  Pcanonical=null;PdropRender();PresidentFit=null;PHYS_ON=false;
- if(refine&&best?.anchor){best=await BshellFit(best,3,tick,valid);if(valid()){D=best.d;coef=best.C;report(best,'Refined bounded surface without moving parent geometry');completed=true;}return;}
+ if(refine&&best?.anchor){best=await BshellFit(best,30,tick,valid);if(valid()){D=best.d;coef=best.C;report(best,'Refined bounded surface without moving parent geometry');completed=true;}return;}
  if(!refine||!best?.form){
    best=null;fitDisplayN=n;let coarse=Math.min(48,n);let p=coarse===n?pixels:resamplePixels(pixels,n,coarse);await Pinit(p,coarse);history=[];physicsMode=1;microStrength=1.1;extinctionScale=.42;sun=[-.76,-.5,.4];billows=Pseed();
    best=Bmodel(billows,1);report(best,PguideUsed?'Visually annotated parent lobes + silhouette scaffold':'Multiscale parent lobes + silhouette scaffold');
@@ -701,7 +701,7 @@ async function Pfit(pixels,n,rounds,refine,options={}){
  best=await Pbatch([.25,.35,.5,.7].map(ext=>Pdesc(best.form,best.rough,ext)),best,'open');report(best,'Batched optical thickness selection');
  if(!valid())return;
  if(best.form.some(p=>p.guideId)){let e=best;best=await Pbatch([.7,1.15].map(x=>Pdesc(PcenterRepair(e,x),e.rough)),best,'ownership');report(best,'Review annotated lobe center ownership · '+PcenterOwners(best.form).correct+'/16 distinct centers');}
- best=await BshellFit(best,options.shellSteps??3,tick,valid);if(!valid())return;
+ best=await BshellFit(best,options.shellSteps??30,tick,valid);if(!valid())return;
  best=await PphysStage(best,tick,valid);if(!valid()||!best)return;let physical=await Prefine(best,options.fine,tick,valid);if(!valid()||!physical)return;best=physical;D=best.d;coef=best.C;completed=true;
  }finally{Pactive=false;Pclose();PfieldKey='';PfieldValue=PgeomOwner=PgeomLight=null;
  if((completed&&valid()||stopped&&refine)&&best?.physModel){
@@ -1861,7 +1861,7 @@ async function PphysStage(e,tick,valid){
  let b=await Pbatch([[.6,.6,-.5],[.75,.55,-.2],[.5,.75,-.45],[.7,.4,-.6],[.35,.8,-.5],[.55,.5,.25],[-.6,.6,-.5],[-.75,.55,-.2],[-.55,.5,.25],[.2,.9,-.4],[.92,.12,-.36],[-.92,.12,-.36],[.9,.2,.35],[.7,.25,-.67]].map(v=>Pdesc(start.form,start.rough,1,v)),null,'open');
  report(b,'Physical sun search (above horizon)');if(!valid())return null;
  b=await Popt(b,6,tick,valid);if(!valid())return null;
- b=await BshellFit(b,3,tick,valid);if(!valid())return null;
+ b=await BshellFit(b,30,tick,valid);if(!valid())return null;
  {let u=PspreadShell(b);if(u){let q=BshellModel(b,u);if(Bmetric(q)<=Bmetric(b)+2e-4){b=q;report(b,'Same micro-texture statistics on hidden sides')}}}
  return b
 }
