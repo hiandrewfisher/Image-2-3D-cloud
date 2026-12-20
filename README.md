@@ -9,7 +9,7 @@ Turn a single photo of a cloud into a physically lit 3D cloud you can orbit and 
 Open `index.html` in a recent Chrome, Edge or Firefox, then:
 
 1. **Load a photo.** Drop in any cloud image: a transparent cutout, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.
-2. **Fit the cloud.** Choose a detail level; first-time fit time depends on hardware and cloud complexity. Exact repeat fits can reuse a local cached model.
+2. **Fit the cloud.** First-time fit time depends on hardware and cloud complexity. Exact repeat fits can reuse a local cached model.
 3. **Refine continuously.** Toggle the checkbox before, during, or after fitting. When enabled, refinement starts automatically once the initial fit is verified. Uncheck it to pause after the current candidate batch; check it again to resume. Stop retains the last independently verified best cloud. The mode preference and latest cached fit can persist locally.
 4. **Look around it.** Select **View current in 3D** at any time during fitting; if no model exists yet, the first available candidate is opened. A separate viewer worker holds a snapshot of the current three-dimensional geometry so you can orbit it while the solver continues. Click again to refresh the snapshot. Early geometry has provisional physical lighting; completed snapshots use fitted lighting. Drag horizontally to rotate in the reversed direction, or use the six view buttons.
 5. **Export for games.** One zip with every format below, plus a README describing how to import each piece.
@@ -20,7 +20,7 @@ Open `index.html` in a recent Chrome, Edge or Firefox, then:
 
 The fit judges every candidate against the **whole photo** with a physical forward model:
 
-- **Geometry:** rounded, overlapping billows in 3D, refined coarse-to-fine (96³ → 144³ → 192³) with bounded caps and cavities. Detail statistics accepted on the visible face (turret size, density per area, bump/hollow ratio, micro-texture amplitude and scale) are reproduced on the hidden sides and top. Downward-facing bases are left alone.
+- **Geometry:** rounded, overlapping billows in 3D, refined coarse-to-fine (96³ → 144³ → 192³) with bounded caps and cavities. Detail statistics accepted on the visible face (turret size, density per area, bump/hollow ratio, micro-texture amplitude and scale) are reproduced on the hidden sides and top. The underside is also audited.
 - **Light transport:**
   - View rays see the full droplet extinction, so edges are sharp from every angle.
   - Sunlight is attenuated by the path-integrated optical depth toward the sun, with multiple scattering approximated by octaves of a Henyey-Greenstein phase function (g = 0.85).
@@ -79,6 +79,24 @@ Controlled 128³ test on a deliberately front-textured, rear-smooth synthetic vo
 Every refinement epoch now revisits coherent regional residuals at several spatial scales, including the worst region and a cycling spatial region. Large formations can be trimmed, shifted, or rebuilt, instead of becoming permanent as the micro-detail passes progress. The silhouette repair also removes excess opacity. Candidate acceptance checks the regional objective, the whole image, and the six-direction surface audit. The exact ray-marched lighting fit separates direct solar scattering from diffuse transport where this improves the objective; highlight shortfall, shadow excess, foreground structure, and regional residuals are measured independently. Dark regions can remain dark while the highlights brighten. The geometry search continues to use the faster transport approximation. Cached fits from the previous solver are invalidated.
 
 Screenshot regression (December 18, 2026): cropped the source reference from the user's comparison screenshot, used identical 64³→96³→128³ fit schedules and three continuous epochs, with 512² independent CPU verification. Mean foreground RGB absolute error declined from 22.56 to 21.33 levels (0–255); mean error in the annotated upper region from 26.91 to 26.34 and lower-right region from 17.74 to 14.39. Mean positive luminance shortfall in the brightest 10% of foreground pixels declined from 40.22 to 28.39 levels (29.4%); mean shadow luminance fell from 112.62 to 106.89, toward the target of 91.34. Highlights remain below the target and the upper region still needs more refinement. This is not a pixel-perfect result or a GPU throughput benchmark.
+
+## Form-first physical reconstruction — December 20, 2026
+
+The December 19–20 photo-matching stages optimized millions of separate voxels along source-camera rays and accepted candidates by source color similarity alone. A cubic learned radiance fit and histogram remapping could also match colors without correctly locating the formations. These stages are disabled in the active solver. The new order is:
+
+1. Build full overlapping major cloud masses, using only broad, low-amplitude relief. No early pixel-scale surface carving.
+2. Fit medium-sized rounded 3D billows, including competing front/back positions and addition/removal hypotheses.
+3. Increase resolution and gradually narrow the density-to-extinction transition (0.42 normalized density units at 48³, 0.10 at 192³). The same transition is used in CPU rendering, GPU rendering, physical light integration, and volume export.
+4. Fit smaller rounded corrections by relighting the whole volume, then complete hidden-side relief with packed convex domes. Verify the final volume after all geometry changes.
+5. Keep only accepted continuous-refinement epochs that retain the original 3D volume budget, three-axis thickness, short-run fraction, filled-run fraction, six-direction relief, and source-photo error envelope.
+
+The comparison panel composites the same 3D model over the fitted photo background. Close-pixel percentages use the estimated source cloud matte rather than including blue sky or excluding all dark pixels. Opacity is measured instead of being reported as zero. Cache version changed; previous reconstructions cannot silently bypass the new solver.
+
+### Local regression
+
+Controlled CPU-only reduced-resolution tests on cropped first and second source photographs from the existing repository's four-cloud comparison (not the original full-resolution files). Same 64³→96³ schedule for the first photo: source RGB RMSE 0.05163 → 0.04581; highlight deficit 0.10418 → 0.06220; 90.4 → 39.3 seconds in individual local runs, not a reliable speedup guarantee. The second photo completed with RGB RMSE 0.05454. Six views of each were inspected: broad forms are less crunchy, but some unobserved shadowed surfaces are still too flat and the source is not pixel-perfect. The new silhouette metric is not directly comparable to the earlier fixed zero.
+
+`node tools/form_first_regression.cjs index.html` exercises a deterministic synthetic fit, all six views, rejection of a flattened sheet or deleted volume, and one continuous-refinement epoch. It passed. A separate Node worker-thread harness also passed the parallel candidate path. Both embedded JavaScript scripts passed syntax checks. A native Chromium browser binary was unavailable in the test environment, so WebGL2 shader execution and the complete interactive browser/export workflow were not independently retested for this revision. The existing GPU/CPU numerical self-check and CPU fallback are retained.
 
 ## Exports
 
