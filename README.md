@@ -123,6 +123,8 @@ The earlier persistent-lobe revision only attempted a limited number of daughter
 
 ### Verified reduced-resolution tests
 
+[Inspect the actual before/after six-view comparison](docs/adaptive-subdivision-comparison.html).
+
 Same second example crop used for the previous revision, 48³ → 96³ → 192³ (not the user's original photograph), 2 CPU worker lanes:
 
 | Measure | Before recursive pass | After recursive pass |
