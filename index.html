@@ -53,7 +53,15 @@ function lighting(d){let L=new Float32Array(d.length),K=new Float32Array(d.lengt
  for(let i=0;i<N;i++){let x=flip?N-1-i:i,uy=N+i*ax,uz=N+i*az,loY=Math.max(0,Math.floor(uy)-1),hiY=Math.min(B-1,Math.ceil(uy+N)),loZ=Math.max(0,Math.floor(uz)-1),hiZ=Math.min(B-1,Math.ceil(uz+N));for(let v=loZ;v<=hiZ;v++)for(let u=loY;u<=hiY;u++){let y=u-uy,z=v-uz,j=Math.floor(y),k=Math.floor(z),fy=y-j,fz=z-k,t=0;for(let a=0;a<2;a++)for(let b=0;b<2;b++){let yy=j+a,zz=k+b;if(yy>=0&&yy<N&&zz>=0&&zz<N)t+=d[index(x,yy,zz)]*(a?fy:1-fy)*(b?fz:1-fz)*ds}let p=v*B+u;plane[p]=acc[p]+t*.5;acc[p]+=t}for(let y=0;y<N;y++)for(let z=0;z<N;z++){let u=y+uy,v=z+uz,j=Math.floor(u),k=Math.floor(v),fy=u-j,fz=v-k,t=0;for(let a=0;a<2;a++)for(let b=0;b<2;b++)t+=plane[(k+b)*B+j+a]*(a?fy:1-fy)*(b?fz:1-fz);L[index(x,y,z)]=Math.exp(-Math.min(25,t))}}
  // Six sky directions, attenuated by optical mass. Light is independent of camera position.
  for(let a=0;a<3;a++)for(let sign of [-1,1])for(let u=0;u<N;u++)for(let v=0;v<N;v++){let tau=0;for(let i=0;i<N;i++){let k=sign===1?i:N-1-i,id=a===0?index(k,u,v):a===1?index(u,k,v):index(u,v,k),t=d[id]*8/N;K[id]+=Math.exp(-tau-t*.5)/6;tau+=t}}return [L,K]}
-function project(d,L,K,J){let F=new Float32Array(N*N*4),Z=new Float32Array(N*N);for(let p=0;p<N*N;p++){let trans=1,zsum=0;for(let z=N-1;z>=0;z--){let i=z*N*N+p,v=d[i];if(v<.00001)continue;let a=1-Math.exp(-v*55/N),w=trans*a;F[p*4]+=w*L[i];F[p*4+1]+=w*J[i];F[p*4+2]+=w*K[i];F[p*4+3]+=w;zsum+=w*z;trans*=1-a;if(trans<.001)break}Z[p]=zsum/Math.max(.0001,F[p*4+3])}return {F,Z}}
+function project(d,L,K,J){
+ let n=N,nn=n*n,F=new Float32Array(nn*4),Z=new Float32Array(nn),T=new Float64Array(nn),ZS=new Float64Array(nn),ds=55/n;T.fill(1);
+ for(let z=n-1;z>=0;z--){let row=z*nn;
+  for(let p=0,i=row;p<nn;p++,i++){let v=d[i],tr=T[p];if(v<.00001||tr<.001)continue;
+   let a=1-Math.exp(-v*ds),w=tr*a,k=p*4;F[k]+=w*L[i];F[k+1]+=w*J[i];F[k+2]+=w*K[i];F[k+3]+=w;ZS[p]+=w*z;T[p]=tr*(1-a)
+  }
+ }
+ for(let p=0;p<nn;p++)Z[p]=ZS[p]/Math.max(.0001,F[p*4+3]);return {F,Z}
+}
 function calibrate(F){let C=[.7,.4,.1,.07,.65,.4,.16,.09,.55,.4,.22,.12];let norms=new Float64Array(4);for(let p=0;p<M.length;p++)for(let j=0;j<4;j++)norms[j]+=F[p*4+j]**2;for(let k=0;k<12;k++)for(let c=0;c<3;c++)for(let j=0;j<4;j++){let g=0;for(let p=0;p<M.length;p++){let e=-T[p*4+c];for(let a=0;a<4;a++)e+=F[p*4+a]*C[c*4+a];g+=F[p*4+j]*e}C[c*4+j]=clamp(C[c*4+j]-g/Math.max(.01,norms[j]),j===3?.015:0,j===0?2.4:j===1?2.0:j===2?.85:.12)}return C}
 function image(F,C){let I=new Float32Array(F.length);for(let p=0;p<M.length;p++){for(let c=0;c<3;c++){let a=0;for(let j=0;j<4;j++)a+=F[p*4+j]*C[c*4+j];I[p*4+c]=clamp(a)}I[p*4+3]=F[p*4+3]}return I}
 function photo(I){let sum=0,al=0,detail=0,n=0;for(let p=0;p<M.length;p++){for(let c=0;c<3;c++)sum+=(I[p*4+c]-T[p*4+c])**2;al+=(I[p*4+3]-M[p])**2;if(p%N<N-1&&p<N*(N-1)&&M[p]>.5){for(let s of [1,N,2,2*N])if(p+s<M.length&&M[p+s]>.5){let a=(I[p*4]-I[(p+s)*4])-(T[p*4]-T[(p+s)*4]);detail+=a*a;n++}}}return {rgb:Math.sqrt(sum/(M.length*3)),alpha:Math.sqrt(al/M.length),detail:Math.sqrt(detail/Math.max(1,n))}}
@@ -649,11 +657,11 @@ async function Popt(e,steps,tick,valid){
  }return e
 }
 
-const PCACHE='adaptive-subdivision-v11-2026-12-20';let PresidentFit=null;
+const PCACHE='inverse-density-fast-v13-2026-12-20';let PresidentFit=null;
 async function PcacheKey(pixels,n,options,version=PCACHE){
  if(!globalThis.crypto?.subtle)return null;
  let blobs=[new TextEncoder().encode(JSON.stringify([version,n,PTRANS,options.coarseSteps,options.fineSteps,options.shellSteps,options.lanes])),pixels,PFULL.get(n)||pixels];
- for(let q of options.fine||[])blobs.push(new Uint32Array([q.n]),q.pixels,q.full||q.pixels);
+ if(PFULL.size)blobs.push(PFULL.get(Math.max(...PFULL.keys())));for(let q of options.fine||[])blobs.push(new Uint32Array([q.n]),q.pixels,q.full||q.pixels);
  let hash=await crypto.subtle.digest('SHA-256',await new Blob(blobs).arrayBuffer());return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
 }
 async function Pcache(key,value){
@@ -689,7 +697,7 @@ async function Pfit(pixels,n,rounds,refine,options={}){
  if((completed&&valid()||stopped&&refine)&&best?.physModel){
   if(key&&!cacheHit){PresidentFit={key,value:{best,history}};void Pcache(key,PresidentFit.value)}
   Ppublish({model:best.physModel},stopped?'Last verified best':'Latest completed fit',true);
-  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,lobeWorkerBatches:PlobeWorkerBatches,epoch:best.refinement?.epoch||0,lobes:best.refinement?.lobes,shape:best.refinement?.shape,macro:best.refinement?.macro,subdivision:best.refinement?.subdivision,subdivisionPass:best.refinement?.subdivisionPass,detailAudit:best.refinement?.detailAudit,volumeAudit:best.refinement?.volumeAudit}})
+  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,lobeWorkerBatches:PlobeWorkerBatches,epoch:best.refinement?.epoch||0,lobes:best.refinement?.lobes,shape:best.refinement?.shape,cameraCheck:best.refinement?.cameraCheck,inverse:best.refinement?.inverse,macro:best.refinement?.macro,subdivision:best.refinement?.subdivision,subdivisionPass:best.refinement?.subdivisionPass,detailAudit:best.refinement?.detailAudit,volumeAudit:best.refinement?.volumeAudit}})
  }else if(stopped)postMessage({type:'stopped'})
 }
 }
@@ -1253,7 +1261,11 @@ function PphysEval(d,sd,profile=0,ambient=0,optical=1,local=0){
   // One exponential per occupied voxel instead of one for every empty voxel.
   let half=new Float32Array(len);for(let i=0;i<len;i++)half[i]=ov[i]>0?Math.exp(-PKAMB*ov[i]*k*.5):1;
   const sweep=(outer,inner,along,rev)=>{for(let o=0;o<n;o++)for(let q=0;q<n;q++){let tr=1;for(let t0=0;t0<n;t0++){let t=rev?n-1-t0:t0,i=o*outer+q*inner+t*along,h=half[i];sv[i]+=tr*h;tr*=h*h}}};
-  sweep(nn,n,1,false);sweep(nn,n,1,true);sweep(n,1,nn,false);sweep(n,1,nn,true);
+  sweep(nn,n,1,false);sweep(nn,n,1,true);
+  // Keep each ray's same multiplication order, while accessing adjacent voxels.
+  for(let rev of [false,true]){let tr=new Float64Array(nn);tr.fill(1);
+   for(let zz=0;zz<n;zz++){let row=(rev?n-1-zz:zz)*nn;for(let p=0,i=row;p<nn;p++,i++){let h=half[i],t=tr[p];sv[i]+=t*h;tr[p]=t*(h*h)}}
+  }
   for(let i=0;i<len;i++){sv[i]=(2*Math.exp(-PKAMB*ph.tu[i])+sv[i])/6;if(ov[i]>0)GR[i]=Math.exp(-PKAMB*ph.td[i])}
   PgeomOwner=d;PgeomLight=g={qref,ov,tu:ph.tu,td:ph.td,sv,GR,optical};
  }else ph=PphysFields(g.ov,sd,true,g);
@@ -1265,10 +1277,15 @@ function PphysEval(d,sd,profile=0,ambient=0,optical=1,local=0){
  // billows. It is isotropic, based only on 3D extinction and baked into sv,
  // so the same local shading is visible from every orbit direction.
  if(local>0){
-  if(!g.escape){let ex=new Float32Array(len),nn=n*n,h=Math.max(1,Math.round(n*.019)),hh=2*h,step=55/n*h*.5,dirs=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
-   for(let z=0,i=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++,i++){if(ov[i]<=0)continue;let sum=0;
-    for(let [a,b,c] of dirs){let X=x+a*h,Y=y+b*h,Z=z+c*h,X2=x+a*hh,Y2=y+b*hh,Z2=z+c*hh,v=X>=0&&X<n&&Y>=0&&Y<n&&Z>=0&&Z<n?ov[Z*nn+Y*n+X]:0,v2=X2>=0&&X2<n&&Y2>=0&&Y2<n&&Z2>=0&&Z2<n?ov[Z2*nn+Y2*n+X2]:0;sum+=Math.exp(-PKAMB*step*(ov[i]+2*v+v2))}
-    ex[i]=sum/6
+  if(!g.escape){
+   let ex=new Float32Array(len),nn=n*n,h=Math.max(1,Math.round(n*.019)),hh=2*h,step=55/n*h*.5,exp=new Float64Array(len),gain=-PKAMB*step;
+   // Factor the same six optical paths into cached single-sample transmission.
+   // Empty space contributes a factor of one, including beyond the grid.
+   for(let i=0;i<len;i++)exp[i]=ov[i]>0?Math.exp(gain*ov[i]):1;
+   for(let z=0,i=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++,i++){
+    if(ov[i]<=0)continue;
+    let a=x+h<n?exp[i+h]:1,b=x-h>=0?exp[i-h]:1,c=y+h<n?exp[i+h*n]:1,d=y-h>=0?exp[i-h*n]:1,e=z+h<n?exp[i+h*nn]:1,f=z-h>=0?exp[i-h*nn]:1;
+    ex[i]=exp[i]*(a*a*(x+hh<n?exp[i+hh]:1)+b*b*(x-hh>=0?exp[i-hh]:1)+c*c*(y+hh<n?exp[i+hh*n]:1)+d*d*(y-hh>=0?exp[i-hh*n]:1)+e*e*(z+hh<n?exp[i+hh*nn]:1)+f*f*(z-hh>=0?exp[i-hh*nn]:1))/6
    }g.escape=ex
   }
   let b=new Float32Array(len);for(let i=0;i<len;i++)b[i]=(1-local)*sv[i]+local*g.escape[i];sv=b
@@ -1516,7 +1533,9 @@ function PtoneApply(T,r,g,b){
  return res
 }
 function PphysicalModel(cur,n=N){return PphysicalModel0(cur,n)}
-function PphysicalModel0(cur,n=N){return {phys:true,n,d:cur.d.map(v=>v/cur.qref),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.renderC||cur.C,bg:cur.renderBG||cur.bg,psun:cur.sd,gain:3.2*n/55*(cur.optical||1),phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0,localProfile:cur.local||0,directSplit:!!cur.renderSplit,air:cur.renderAir||[0,0,0]}}
+const PnormDensity=new WeakMap();
+function PnormalizeDensity(cur){let item=PnormDensity.get(cur.d);if(item?.qref===cur.qref)return item.d;let d=cur.d.map(v=>v/cur.qref);PnormDensity.set(cur.d,{qref:cur.qref,d});return d}
+function PphysicalModel0(cur,n=N){return {phys:true,n,d:PnormalizeDensity(cur),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.renderC||cur.C,bg:cur.renderBG||cur.bg,psun:cur.sd,gain:3.2*n/55*(cur.optical||1),phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0,localProfile:cur.local||0,directSplit:!!cur.renderSplit,air:cur.renderAir||[0,0,0]}}
 function PsurfaceVerify(cur){let m=PphysicalModel(cur);return PfullVerify(PphysRows(m,0,0,N,0,N,true,true,false),PfullAt(N),m.bg,N).rgb}
 async function PcompleteSurface(cur,tick,valid,epoch=0){
  let volumeBase=PvolumeAudit(cur.d,N,cur.qref),audit=PdetailAudit(cur.d,N,cur.qref),best=cur,bestA=audit,limit=cur.p.rgb+Math.max(.0006,cur.p.rgb*.012),reference;
@@ -1621,6 +1640,7 @@ async function Pcontinuous(tick,valid,options,key){
    if(Lgate(best.refinement.lobes,candidate.refinement.lobes)&&volumeOK&&verified.alpha<=score.alpha+.002&&newDetail&&(!oldDetail||newDetail.deficit<oldDetail.deficit*.85-1e-6)&&verified.rgb<=photoFloor+Math.max(.0006,photoFloor*.012)&&verified.focus.objective<=score.focus.objective+.0003)good=true;
    let oldSub=best.refinement?.subdivision,newSub=candidate.refinement?.subdivision;
    if(oldSub&&newSub&&Lgate(best.refinement.lobes,candidate.refinement.lobes)&&volumeOK&&verified.alpha<=score.alpha+.0015&&verified.rgb<=photoFloor+Math.max(.0007,photoFloor*.012)&&verified.focus.objective<=score.focus.objective+.0005&&newSub.signed<=oldSub.signed+.0005&&newSub.energy<=oldSub.energy+.0005&&(newSub.coverage<oldSub.coverage-.001||newSub.energy<oldSub.energy*.97))good=true;
+   good=good&&verified.rgb<=score.rgb&&verified.cloudRGB<=score.cloudRGB&&verified.focus.objective<=score.focus.objective;
    if(good){best=candidate;score=verified;photoFloor=Math.min(photoFloor,score.rgb);held=0;committed=true}
    else{held++;PdropRender()}
   }else held++;
@@ -2175,11 +2195,199 @@ async function Lhidden(c,tick,valid){
  if(chosen!==c)Lpublish(chosen,'Completed rounded hidden-side billows without changing exposed lobe cores');
  return chosen
 }
+// Backpropagate source residuals through view transmittance and the solar
+// optical-depth integral. The gradient only proposes rounded 3D form edits.
+// Lighting and exposure are re-solved for every trial. The diffuse field is
+// held fixed for the derivative and recomputed in the physical verification.
+function Vsolar(g,beam,sd){
+ const n=N,B=3*n+4,A=solarAxes(sd),[sx,sy,sz]=A.str,[dx,dy,dz]=A.dir,ds=55/n/Math.abs(dx),acc=new Float64Array(B*B),plane=new Float64Array(B*B);
+ for(let i=n-1;i>=0;i--){
+  let x=dx>0?i:n-1-i,uy=n+2-i*dy/Math.abs(dx),uz=n+2-i*dz/Math.abs(dx),j=Math.floor(uy),l=Math.floor(uz),fy=uy-j,fz=uz-l,w0=(1-fy)*(1-fz),w1=fy*(1-fz),w2=(1-fy)*fz,w3=fy*fz;
+  plane.fill(0);
+  for(let z=0;z<n;z++){let a=(l+z)*B+j,v=x*sx+z*sz;for(let y=0;y<n;y++,a++,v+=sy){let t=beam[v];if(!t)continue;plane[a]+=t*w0;plane[a+1]+=t*w1;plane[a+B]+=t*w2;plane[a+B+1]+=t*w3}}
+  for(let z=0;z<=n;z++){let a=(l+z)*B+j;for(let y=0;y<=n;y++,a++)acc[a]+=.5*plane[a]}
+  for(let z=0;z<n;z++){let a=(l+z)*B+j,v=x*sx+z*sz;for(let y=0;y<n;y++,a++,v+=sy)g[v]+=ds*(acc[a]*w0+acc[a+1]*w1+acc[a+B]*w2+acc[a+B+1]*w3)}
+  for(let z=0;z<=n;z++){let a=(l+z)*B+j;for(let y=0;y<=n;y++,a++)acc[a]+=.5*plane[a]}
+ }
+}
+function Vgradient(c,field=false){
+ const n=N,nn=n*n,m={qref:c.qref,n,gain:3.2*n/(55*c.qref)*c.optical},ds=55/n,oc=Poctaves(c.sd[2],c.profile),G=new Float32Array(n**3),beam=new Float32Array(n**3),C=c.C,imp=Pimportance(PTF,n),F=c.form;
+ for(let k=0;k<nn;k++){
+  if(!PWV[k])continue;
+  let i=k*4,w=.65+.35*imp.W[k],R=w*(c.I[i]-PTF[i]),H=w*(c.I[i+1]-PTF[i+1]),B=w*(c.I[i+2]-PTF[i+2]),al=c.I[i+3],a=.32*(al-M[k])*(PTRANS||imp.black?1:.45),
+   sun=R*C[0]+H*C[4]+B*C[8],sky=R*C[1]+H*C[5]+B*C[9],ground=R*C[2]+H*C[6]+B*C[10],air=R*C[3]+H*C[7]+B*C[11]+a,
+   remain=R*c.I[i]+H*c.I[i+1]+B*c.I[i+2]+a*al,tr=1;
+  for(let z=n-1;z>=0&&tr>.001;z--){let j=z*nn+k,d=c.d[j];if(d<=0)continue;
+   let t=c.ts[j],s=0,der=0;for(let u of oc){let v=u[0]*u[2]*Math.exp(-u[1]*t);s+=v;der-=u[1]*v}
+   let val=s*sun+sky*c.sv[j]+ground*Math.exp(-PKAMB*c.td[j])+air,A=-Math.expm1(-Pvd(m,d)*ds);
+   G[j]=ds*(tr*val-remain);beam[j]=tr*A*sun*der;remain-=tr*A*val;tr*=1-A
+  }
+ }
+ Vsolar(G,beam,c.sd);if(field)return G;
+ let sum=F.map(()=>[0,0,0,0,0]),t=clamp((n-48)/144),lo=.20+.13*t,wd=.42-.32*t,fr=.12-.09*t;
+ for(let k=0;k<F.length;k++){
+  let p=F[k],w=Math.max(.9,n*(p.level===0?.012:p.level===1?.009:.006),p.r*(p.level===0?.095:.14)),r=p.r+w,s=sum[k];
+  for(let z=Math.max(0,Math.ceil(p.z-r));z<=Math.min(n-1,p.z+r);z++)for(let y=Math.max(0,Math.ceil(p.y-r));y<=Math.min(n-1,p.y+r);y++)for(let x=Math.max(0,Math.ceil(p.x-r));x<=Math.min(n-1,p.x+r);x++){
+   let j=z*nn+y*n+x;if(!G[j])continue;let dx=x-p.x,dy=y-p.y,dz=z-p.z,h=Math.sqrt(dx*dx+dy*dy+dz*dz),u=.5+(p.r-h)/(2*w);
+   if(u<=0||u>=1||Math.abs(p.rho*u*u*(3-2*u)-c.d[j])>1e-6)continue;
+   let v=clamp((c.d[j]/c.qref-lo)/wd),g=G[j]*m.gain*(fr+(1-fr)*6*v*(1-v)/wd)*p.rho*3*u*(1-u)/w;
+   s[0]+=g*dx/(h||1);s[1]+=g*dy/(h||1);s[2]+=g*dz/(h||1);s[3]+=g;s[4]+=Math.abs(g)
+  }
+ }
+ return sum
+}
+function Vstep(c,grad,amp,mode){
+ let a=Bcopy(c.form),min=a.map(p=>p.r0*.68);
+ for(let i=a.length-1;i>=0;i--)if(a[i].parent>=0)min[a[i].parent]=Math.max(min[a[i].parent],min[i]/.605);
+ for(let i=0;i<a.length;i++){let p=a[i],s=grad[i],q=p.parent<0?null:a[p.parent];
+  if(q){let old=c.form[p.parent];for(let k of ['x','y','z'])p[k]+=q[k]-old[k]}
+  let l=Math.hypot(s[0],s[1],s[2],s[3]),step=Math.min(p.r*.145,amp)*Math.sqrt(l/(s[4]+1e-8))/(l+1e-8);
+  if(mode===1&&p.major)step=0;
+  p.x-=step*s[0];p.y-=step*s[1];p.z-=step*s[2]*(mode===2?2:.95);p.r=clamp(p.r-step*s[3]*.72,min[i],p.r0*1.38);
+  if(q){p.r=Math.min(p.r,q.r*.605);let h=Bdist(p.x,p.y,p.z,q),scale=clamp(h,q.r*.54,q.r+Math.min(q.r*.025,p.r*.02))/(h||1);
+   for(let k of ['x','y','z'])p[k]=q[k]+(p[k]-q[k])*scale
+  }else {let h=Math.hypot(p.x-p.cx,p.y-p.cy),s=Math.min(1,.45*p.cr/(h||1));p.x=p.cx+s*(p.x-p.cx);p.y=p.cy+s*(p.y-p.cy);p.z=clamp(p.z,p.z0-p.cr*.55,p.z0+p.cr*.55)}
+  p.z=clamp(p.z,p.r+.01,N-1.01-p.r);p.x=clamp(p.x,.01,N-1.01);p.y=clamp(p.y,.01,N-1.01);
+ }
+ return a
+}
+const VcameraCache=new WeakMap();
+function Vcheck(c,w=Math.min(192,N)){
+ let target=PfullAt(w),cache=VcameraCache.get(c);
+ if(!cache||cache.d!==c.d||cache.C!==(c.renderC||c.C)||cache.bg!==(c.renderBG||c.bg)||cache.ts!==c.ts||cache.N!==N){cache={d:c.d,C:c.renderC||c.C,bg:c.renderBG||c.bg,ts:c.ts,N,views:new Map()};VcameraCache.set(c,cache)}
+ let hit=cache.views.get(w);if(hit?.target===target)return hit.score;
+ let m=PphysicalModel(c),v=PfullVerify(PphysRows(m,0,0,w,0,w,true,true,false),target,m.bg,w);
+ let score={rgb:v.rgb,cloud:v.cloudRGB,alpha:v.alpha,objective:v.focus.objective,highlight:v.focus.highlight,shadow:v.focus.shadow,near:v.coreWithin1Fraction};cache.views.set(w,{target,score});return score
+}
+async function VcheckFull(c,w,tick,valid){
+ if(w<=256)return Vcheck(c,w);
+ let model=PphysicalModel(c),target=PfullAt(w),out=new Float32Array(w*w*4);
+ for(let y=0;y<w;y+=48){await tick();if(!valid())return null;out.set(PphysRows(model,0,0,w,y,Math.min(w,y+48),true,true,false),y*w*4)}
+ let v=PfullVerify(out,target,model.bg,w);
+ return {rgb:v.rgb,cloud:v.cloudRGB,alpha:v.alpha,objective:v.focus.objective,highlight:v.focus.highlight,shadow:v.focus.shadow,near:v.coreWithin1Fraction}
+}
+function Vbetter(a,b){return b.rgb<a.rgb-1e-7&&b.cloud<=a.cloud+1e-6&&b.objective<=a.objective+.00005&&b.alpha<=a.alpha+.0005}
+function Vpreserve(a,old,cores){
+ for(let pass=0;pass<4;pass++){
+  let own=Lowner(a);if(Lgate(cores,own))return a;
+  let freeze=new Set();
+  for(let v of cores.cores){let t=own.cores.find(k=>k.id===v.id);if(t.visible>=Math.max(v.visible-.115,Math.min(.34,v.visible)))continue;
+   let p=a.find(q=>q.family===v.id&&q.major);freeze.add(v.id);
+   for(let [dx,dy] of [[0,0],[.24,0],[-.24,0],[0,.24],[0,-.24],[.18,.18],[-.18,.18],[.18,-.18],[-.18,-.18]]){
+    let x=p.cx+p.cr*dx,y=p.cy+p.cr*dy,h=Bfront(a,x,y).host;if(h>=0&&a[h].family!==v.id)freeze.add(a[h].family)
+   }
+  }
+  for(let i=0;i<a.length;i++)if(freeze.has(a[i].family))a[i]=old[i]
+ }
+ return a
+}
+// Fit missing outline fragments with compact intersecting spheres. Their
+// depth comes from the nearest neighboring body and is independent of color.
+function Voutline(c,phase){
+ let n=N,d=dist2(M),f=Bcopy(c.form),id=Math.max(...f.map(q=>q.family)),hits=[],out=[];
+ for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){let k=y*n+x,err=M[k]-c.I[4*k+3];if(err<.40||M[k]<.65||d[k]<1)continue;
+  let r=clamp(d[k]-.52,.86,n*.042);hits.push({x,y,r,score:err*r})
+ }
+ hits.sort((a,b)=>b.score-a.score);
+ for(let h of hits){let {x,y,r}=h;if(out.length>=n*.78)break;if(out.some(v=>Math.hypot(v.x-x,v.y-y)<(r+v.r)*.72))continue;
+  let best=Infinity,host=null;
+  for(let q of c.form){let dist=Math.hypot(q.x-x,q.y-y)-q.r;if(dist<best){best=dist;host=q}}
+  if(!host||best>r*.92||best<-.3*r)continue;
+  let z=host.z+(phase%2?-.23:.23)*r;if(z-r<1||z+r>n-2)continue;
+  let p=Lroot(x,y,z,r,++id,false,'Outline billow');p.rho=host.rho;f.push(p);out.push(p)
+ }
+ return out.length?f:null
+}
+
+async function Vsolve(c,iterations,tick,valid){
+ let start=Vcheck(c),score=start,anchor=PvolumeAudit(c.d,N,c.qref),cores=c.lobes,amp=N*.012,accepted=0,miss=0;
+ // Test a global extinction coefficient per unit distance. Holding
+ // optical depth per voxel constant makes a finer grid artificially opaque.
+ let bestLight=score.rgb+.54*score.cloud+.20*score.objective+.25*score.alpha;
+ for(let tau of [24,40,64]){await tick();if(!valid())return c;
+  let optical=tau/(3.2*N);if(Math.abs(optical-c.optical)<.012)continue;
+  let q=Lcandidate(Ldesc(c,c.form,c.sd,c.profile,c.ambient,optical)),v=Vcheck(q),rank=v.rgb+.54*v.cloud+.20*v.objective+.25*v.alpha;
+  if(rank<bestLight&&v.rgb<score.rgb&&v.cloud<score.cloud&&v.objective<score.objective&&v.alpha<start.alpha+.016){c=q;score=v;bestLight=rank;accepted++}
+ }
+ for(let it=0;it<iterations;it++){
+  await tick();if(!valid())return c;
+  if(it%4===1){let f=Voutline(c,it>>2);if(f){let q=Lcandidate(Ldesc(c,f));if(q&&Lgate(cores,q.lobes)&&PvolumeOK(anchor,PvolumeAudit(q.d,N,q.qref))){let v=Vcheck(q);if(Vbetter(score,v)){c=q;score=v;accepted++}}}}
+  let g=Vgradient(c),next=c;
+  for(let j=0;j<3;j++){
+   let f=Vpreserve(Vstep(c,g,amp*[1,.43,.67][j],j===2?1:it%3===2?2:0),c.form,cores);
+   if(!Lshape(f).ok||!Lgate(cores,Lowner(f)))continue;
+   let q=Lcandidate(Ldesc(c,f));if(!q||!PvolumeOK(anchor,PvolumeAudit(q.d,N,q.qref)))continue;
+   let v=Vcheck(q);if(Vbetter(score,v)){next=q;score=v;break}
+  }
+  if(next===c){if(++miss>=3)break;amp*=.55}
+  else{c=next;miss=0;accepted++;amp=Math.min(N*.012,amp*1.08);if(it%3===0)Lpublish(c,'Fitting 3D billows and cast shadows · cloud error '+(score.cloud*100).toFixed(2)+'%')}
+ }
+ c.inverse={start,score,accepted};return c
+}
+
+// Optimize scalar water density in a bounded transition around every billow.
+// A separable 3D binomial kernel gives all axes the same support.
+function Vwater(c,base,pass,amp){
+ let n=N,nn=n*n,g=Vgradient(c,true),h=new Float32Array(g.length),d=c.d.slice(),q=c.qref;
+ for(let j=0;j<g.length;j++){
+  let t=base[j]/q;g[j]=t>0&&t<1?Math.tanh(g[j]*4)*Math.min(1,4*t*(1-t)):0
+ }
+ for(let r=0;r<(pass<3?3:1);r++){
+  // Same separable filter, with boundary handling outside the hot loops.
+  for(let row=nn;row<g.length-nn;row+=n){
+   h[row]=(2*g[row]+g[row+1])*.25;
+   for(let j=row+1;j<row+n-1;j++)h[j]=(g[j-1]+2*g[j]+g[j+1])*.25;
+   let j=row+n-1;h[j]=(g[j-1]+2*g[j])*.25
+  }let tmp=g;g=h;h=tmp;
+  for(let z=1;z<n-1;z++){let a=z*nn,b=a+n,e=a+nn;
+   for(let j=a;j<b;j++)h[j]=(2*g[j]+g[j+n])*.25;
+   for(let j=b;j<e-n;j++)h[j]=(g[j-n]+2*g[j]+g[j+n])*.25;
+   for(let j=e-n;j<e;j++)h[j]=(g[j-n]+2*g[j])*.25
+  }tmp=g;g=h;h=tmp;
+  for(let j=nn;j<g.length-nn;j++)h[j]=(g[j-nn]+2*g[j]+g[j+nn])*.25;
+  tmp=g;g=h;h=tmp
+ }
+ for(let j=0;j<d.length;j++){
+  let t=base[j]/q;if(t<=0||t>=1)continue;
+  let bound=Math.min(.34,t*.88,(1-t)*.88)*q;
+  d[j]=clamp(d[j]-amp*q*Math.tanh(6*g[j]),base[j]-bound,base[j]+bound)
+ }
+ let p={...c,...PphysEval(d,c.sd,c.profile,c.ambient,c.optical,c.local)};
+ p.macro=Lmacro(p,p.form);p.texture=Ltexture(p);p.rank=p.loss+.23*p.macro.error+.24*p.macro.contrast+.16*p.lobes.cost+.28*p.texture.error;return p
+}
+async function Vcondensation(c,tick,valid,steps){
+ let base=Lfield(c.form),start=Vcheck(c),score=start,vol=PvolumeAudit(c.d,N,c.qref),amp=.16,count=0;
+ for(let i=0;i<steps;i++){
+  await tick();if(!valid())return c;
+  let p=Vwater(c,base,i,amp),s=Vcheck(p);
+  if(Vbetter(score,s)&&PvolumeOK(vol,PvolumeAudit(p.d,N,p.qref))){
+   c=p;score=s;count++;amp=Math.min(.18,amp*1.12);
+   if(i%3===0)Lpublish(c,'Refining 3D water density · pass '+(i+1)+' of '+steps)
+  }else amp*=.48;
+  if(amp<.009)break
+ }
+ if(count)c.inverse={...c.inverse,density:{start,score,count}};
+ return c
+}
+
 async function Lfinish(c,e,tick,valid,epoch=0){
- if(!valid())return null;c=await PpreciseLight(c,tick,valid);if(!c||!valid())return null;
+ if(!valid())return null;
+ if(N>=96){
+  let width=Math.max(N,...PFULL.keys()),prior=c.cameraCheck?.after||await VcheckFull(c,width,tick,valid);if(!prior||!valid())return null;
+  let refined=await Vcondensation(c,tick,valid,epoch?4:14);
+  if(!valid())return null;
+  if(refined!==c){
+   let check=await VcheckFull(refined,width,tick,valid);if(!check||!valid())return null;
+   if(Vbetter(prior,check)){refined.cameraCheck={before:c.cameraCheck?.before||prior,after:check,width};c=refined}
+  }
+ }
+ let calibrated=await PpreciseLight(c,tick,valid);if(!calibrated||!valid())return null;
+ let w=Math.max(N,...PFULL.keys()),pre=c.cameraCheck?.after||await VcheckFull(c,w,tick,valid);if(!pre||!valid())return null;let post=calibrated===c?pre:await VcheckFull(calibrated,w,tick,valid);if(!post||!valid())return null;
+ if(Vbetter(pre,post))c=calibrated;else post=pre;
+ c.cameraCheck={before:c.cameraCheck?.before||pre,after:post,width:w};
  let volume=PvolumeAudit(c.d,N,c.qref),audit=PdetailSummary(PdetailAudit(c.d,N,c.qref));Lpublish(c,'Verified persistent lobe geometry');
  let model=PphysicalModel(c);
- return {form:c.form,d:c.d,raw:c.d,C:c.C,I:c.I,p:c.p,physModel:model,refinement:{qref:c.qref,loss:c.loss,Z:c.Z,rank:c.rank,lobes:c.lobes,lobeAnchor:e?.refinement?.lobeAnchor||c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,subdivision:Rsummary(c),subdivisionPass:c.subdivisionPass,detailAudit:audit,volumeAudit:volume,volumeAnchor:e?.refinement?.volumeAnchor||volume,coarseBG:c.bg,epoch:epoch||0}}
+ return {form:c.form,d:c.d,raw:c.d,C:c.C,I:c.I,p:c.p,physModel:model,refinement:{cameraCheck:c.cameraCheck,inverse:c.inverse,qref:c.qref,loss:c.loss,Z:c.Z,rank:c.rank,lobes:c.lobes,lobeAnchor:e?.refinement?.lobeAnchor||c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,subdivision:Rsummary(c),subdivisionPass:c.subdivisionPass,detailAudit:audit,volumeAudit:volume,volumeAnchor:e?.refinement?.volumeAnchor||volume,coarseBG:c.bg,epoch:epoch||0}}
 }
 async function Lfit(pixels,n,options,tick,valid){
  history=[];fitDisplayN=n;let coarse=Math.min(48,n);await Pinit(coarse===n?pixels:resamplePixels(pixels,n,coarse),coarse);PsetTF();
@@ -2211,15 +2419,35 @@ async function Lfit(pixels,n,options,tick,valid){
    for(let j=0;j<2;j++){let q=await Lbatch(LcueTrials(c,2,5,j),c,true,valid);if(q===c)break;c=q;Lpublish(c,'Accepted localized final-scale billow')}
   }
  }
- if(!valid())return null;if(N>=96){c=await LlateStructure(c,tick,valid);c=await Lhidden(c,tick,valid);c=await Rrefine(c,[0,1,2,3,4],tick,valid,{rounds:2,edits:true})}return Lfinish(c,null,tick,valid)
+ if(!valid())return null;
+ if(N>=96){
+  c=await LlateStructure(c,tick,valid);c=await Lhidden(c,tick,valid);
+  if(!valid())return null;
+  let original=c;
+  c=await Rrefine(c,[0,1,2,3,4],tick,valid,{rounds:2,edits:true});
+  if(!valid())return null;
+  let audit=c.subdivisionPass;
+  c=await Vsolve(c,N>144?10:18,tick,valid);
+  if(!valid())return null;
+  let w=Math.max(N,...PFULL.keys()),a=await VcheckFull(original,w,tick,valid),b=await VcheckFull(c,w,tick,valid);if(!a||!b||!valid())return null;
+  if(!Vbetter(a,b)){c=await Vsolve(original,6,tick,valid);if(!valid())return null;b=await VcheckFull(c,w,tick,valid);if(!b||!valid())return null;if(!Vbetter(a,b)){c=original;b=a}}
+  c.subdivisionPass=audit;c.cameraCheck={before:a,after:b,width:w};
+ }
+ return Lfinish(c,null,tick,valid)
 }
 async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
  if(!e.form?.length||!e.refinement?.lobes)return e;
  PsetTF();let c=Lcandidate({form:e.form,sd:e.physModel.psun,profile:e.physModel.phaseProfile,ambient:e.physModel.ambientProfile,optical:e.physModel.gain*55/(3.2*N),local:e.physModel.localProfile});if(!c)return e;
+ if(N>=96&&epoch%2===1&&e.d?.length===N**3){
+  Object.assign(c,PphysEval(e.d,c.sd,c.profile,c.ambient,c.optical,c.local));
+  return Lfinish(c,e,tick,valid,epoch)
+ }
  let prior=c;c=await Lopt(c,Math.max(1,Math.min(3,extra||2)),tick,valid,epoch);
  if(!valid())return null;
  if(band===0||epoch%4===0)c=await Llighting(c,tick,valid);
  if(N>=96)c=await Rrefine(c,[band],tick,valid,{epoch,rounds:2,continuing:true,edits:true});
+ if(!valid())return null;
+ if(N>=96)c=await Vsolve(c,3,tick,valid);
  if(!valid())return null;if(c===prior)return e;
  if(!Lgate(e.refinement.lobes,c.lobes)||!Lgate(e.refinement.lobeAnchor,c.lobes)||!PvolumeOK(e.refinement.volumeAnchor||e.refinement.volumeAudit,PvolumeAudit(c.d,N,c.qref)))return e;
  return Lfinish(c,e,tick,valid,epoch)
@@ -2228,7 +2456,7 @@ async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
 // Single physical renderer for every view, including the original one.
 // Sparse brick map is conservative for trilinear interpolation: every nonzero
 // voxel marks its containing brick and the adjacent halo cells it can influence.
-const PboundsCache=new WeakMap();
+const PboundsCache=new WeakMap(),PdensityBounds=new WeakMap();
 // Refit the four globally shared physical light gains against the exact
 // trilinear ray integrator. Voxel-centre projection is deliberately cheap for
 // candidate search; it must not set the final exposure when its sampling
@@ -2254,7 +2482,7 @@ async function PpreciseLight(cur,tick,valid){
  }return cur
 }
 function Pbounds(e){
- let c=PboundsCache.get(e);if(c)return c;
+ let c=PboundsCache.get(e)||(!e.det&&PdensityBounds.get(e.d));if(c)return c;
  let n=e.n,nn=n*n,k=8,m=Math.ceil(n/k),grid=new Uint8Array(m**3),lo=[n,n,n],hi=[-1,-1,-1];
  for(let z=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++){
   if((e.det?Math.max(e.d[z*nn+y*n+x],e.det.S[z*nn+y*n+x]*.5):e.d[z*nn+y*n+x])<.002)continue;
@@ -2263,7 +2491,7 @@ function Pbounds(e){
   for(let j=az;j<=bz;j++)for(let i=ay;i<=by;i++)for(let h=ax;h<=bx;h++)grid[(j*m+i)*m+h]=1;
  }
  for(let i=0;i<3;i++){lo[i]=Math.max(0,lo[i]-1);hi[i]=Math.min(n-1.0001,hi[i]+1)}
- c={lo,hi,grid,m,k,empty:hi.some((v,i)=>v<lo[i])};PboundsCache.set(e,c);return c
+ c={lo,hi,grid,m,k,empty:hi.some((v,i)=>v<lo[i])};PboundsCache.set(e,c);if(!e.det)PdensityBounds.set(e.d,c);return c
 }
 
 // ---- Render-time cumulus detail ("cauliflower") ----
@@ -2310,7 +2538,50 @@ function PdetailFor(e){
 }
 // 3D views use exactly the photo panel's framing, so the front view matches it.
 function PviewK(e){return 1}
+// Axis aligned analysis camera. Same 0.4 voxel lattice and optical integration
+// as the general ray marcher, while precomputing the repeated camera coordinates.
+function PfrontRowsFast(e,w,y0,y1,asFloat,fitFrame){
+ const basis=asFloat==='basis',n=e.n,nn=n*n,center=(n-1)/2,scale=fitFrame?n/w:n*PviewK(e)/w,step=.4,ds=55/n*step,
+  P=e.Cp,air=e.air||[0,0,0],ps=e.psun,oc=Poctaves(ps[2]/Math.hypot(...ps),e.phaseProfile||0),phase=oc.map(([a,b,h])=>[a*h,b]),
+  [p0,p1,p2,p3]=phase,D=e.d,TS=e.ts,SV=e.sv||e.tu,TD=e.td,bounds=Pbounds(e),m=bounds.m,
+  out=asFloat?new Float32Array((y1-y0)*w*(basis?5:4)):new Uint8ClampedArray((y1-y0)*w*4);
+ let zfar=n-1.0001,t1=zfar-center,beg=Math.max(0,Math.ceil((t1-(bounds.hi[2]-center))/step-1e-8)),end=Math.floor((t1-Math.max(-center,bounds.lo[2]-center))/step+1e-8),rows=[],zBase=[],zH=[],zBr=[],zNext=[];
+ for(let j=beg;j<=end;j++){
+  let z=center+(t1-j*step);if(z<0||z>zfar)continue;
+  let Z=Math.min(n-1.001,z),c=Z|0,H=Z-c;
+  zBase.push(c*nn);zH.push(H);zBr.push((z>>3)*m*m)
+ }
+ for(let k=zBase.length-1;k>=0;k--)zNext[k]=k+1<zBase.length&&zBr[k+1]===zBr[k]?zNext[k+1]:k+1;
+ const solar=PphaseTable(ps[2]/Math.hypot(...ps),e.phaseProfile||0),direct=new Float64Array(solar.length),split=!!e.directSplit;
+ if(split)for(let k=0;k<direct.length;k++)direct[k]=p0[0]*Math.exp(-p0[1]*k/PphaseStep);
+ const C=Pinterface(n),gain=e.gain,lo=C.lo,inv=1/C.width,fr=C.fringe;
+ let xy=Array.from({length:w},(_,x)=>{let X=center+(x+.5-w/2)*scale;if(X<0||X>zfar)return null;let v=Math.min(n-1.001,X),a=v|0;return {X,a,f:v-a,brick:X>>3}});
+ for(let y=y0;y<y1;y++)for(let x=0;x<w;x++){
+  let X=xy[x],Y=xy[y],tr=1,R=0,G=0,B=0,L=0;
+  if(!bounds.empty&&X&&Y&&X.X>=bounds.lo[0]&&X.X<=bounds.hi[0]&&Y.X>=bounds.lo[1]&&Y.X<=bounds.hi[1]){
+   let f=X.f,g=Y.f,xy0=(1-f)*(1-g),xy1=f*(1-g),xy2=(1-f)*g,xy3=f*g,start=X.a+Y.a*n,brick=X.brick+Y.brick*m;
+   for(let k=0;k<zBase.length;k++){
+    if(!bounds.grid[zBr[k]+brick]){k=zNext[k]-1;continue}let base=zBase[k],h=zH[k],h0=1-h;
+    let i=base+start,w0=xy0*h0,w1=xy1*h0,w2=xy2*h0,w3=xy3*h0,w4=xy0*h,w5=xy1*h,w6=xy2*h,w7=xy3*h;
+    const sample=q=>q[i]*w0+q[i+1]*w1+q[i+n]*w2+q[i+n+1]*w3+q[i+nn]*w4+q[i+nn+1]*w5+q[i+nn+n]*w6+q[i+nn+n+1]*w7;
+    let dv=sample(D);if(dv<.002)continue;
+    let u=clamp((dv-lo)*inv),o=gain*((1-fr)*u*u*(3-2*u)+fr*Math.min(dv,1.5)),tau=sample(TS),
+     tt=tau*PphaseStep,ti=Math.min(solar.length-2,tt|0),tf=tt-ti,beam=split?direct[ti]+(direct[ti+1]-direct[ti])*tf:0,l4=split?beam:1,sb=solar[ti]+(solar[ti+1]-solar[ti])*tf-beam,
+     sk=sample(SV),gr=Math.exp(-PKAMB*sample(TD));
+    if(!e.sv)sk=Math.exp(-PKAMB*sk);
+    let a1=-Math.expm1(-o*ds),wt=tr*a1;
+    if(basis){R+=wt*sb;G+=wt*sk;B+=wt*gr;L+=wt*l4}
+    else{R+=wt*Math.max(0,P[0]*sb+P[1]*sk+P[2]*gr+P[3]*l4+air[0]);G+=wt*Math.max(0,P[4]*sb+P[5]*sk+P[6]*gr+P[7]*l4+air[1]);B+=wt*Math.max(0,P[8]*sb+P[9]*sk+P[10]*gr+P[11]*l4+air[2])}
+    tr*=1-a1;if(tr<.002)break
+   }
+  }
+  let i=((y-y0)*w+x)*(basis?5:4);if(basis){out[i]=R;out[i+1]=G;out[i+2]=B;out[i+3]=L;out[i+4]=1-tr}else if(asFloat){out[i]=clamp(R);out[i+1]=clamp(G);out[i+2]=clamp(B);out[i+3]=1-tr}else{out[i]=enc(R);out[i+1]=enc(G);out[i+2]=enc(B);out[i+3]=255}
+ }
+ return out
+}
+
 function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
+ if(az===0&&el===0&&!e.det&&!e.app&&!e.tone&&!geometry)return PfrontRowsFast(e,w,y0,y1,asFloat,fitFrame);
  const basis=asFloat==="basis";
  const n=e.n,nn=n*n,center=(n-1)/2,scale=fitFrame?n/w:n*PviewK(e)/w,dz=.4,ds=55/n*dz,P=e.Cp,air=e.air||[0,0,0],A=az*Math.PI/180,V=el*Math.PI/180,
  f=[Math.sin(A)*Math.cos(V),-Math.sin(V),Math.cos(A)*Math.cos(V)],r=[Math.cos(A),0,-Math.sin(A)],u=[Math.sin(A)*Math.sin(V),Math.cos(V),Math.cos(A)*Math.sin(V)],
@@ -2753,7 +3024,7 @@ function PinstallSnapshot(a){
   best={physModel:model,d:model.d};PviewerID=a.request;PfitRun=a.run;postMessage({type:'snapshotReady',run:a.run,request:a.request,revision:a.revision,n:a.n,label:a.label,complete:a.complete})
  });PrenderQueue=job.catch(e=>postMessage({type:'snapshotError',run:a.run,request:a.request,error:String(e.message||e)}))
 }
-onmessage=async ev=>{try{let a=ev.data;if(a.type==='viewer-port'){PviewerPort=a.port;if(a.receiver)PviewerPort.onmessage=e=>PinstallSnapshot(e.data);return}if(a.type==='snapshot'){PsendSnapshot(a);return}if(a.Pjob){try{let p=await Phandle(a);postMessage({id:a.id,value:p.value},p.transfer||[])}catch(e){postMessage({id:a.id,error:String(e.stack||e)})}return;}if(a.type==='fit'){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;if(a.full)PFULL.set(a.n,a.full);for(let q of (a.options?.fine||[]))if(q.full)PFULL.set(q.n,q.full);await Pfit(a.pixels,a.n,a.rounds,false,a.options||{})}else if(a.type==='refine'&&best)await Pfit(null,N,a.rounds,true,a.options||{});else if(a.type==='stop'){stopped=true;serial++;if(!Pactive)postMessage({type:'stopped'})}else if(a.type==='full'&&best){if(a.full)PFULL.set(a.w,a.full);let e=best;let job=PrenderQueue.then(()=>Pfull(e,a.w,a.pixels));PrenderQueue=job.catch(()=>{});let m=await job,copies=new Map(),out={};for(let [k,v] of Object.entries(m)){if(ArrayBuffer.isView(v)){if(!copies.has(v))copies.set(v,v.slice());out[k]=copies.get(v)}else out[k]=v}postMessage({type:'full',...out},Ptransfer(out))}else if(a.type==='frontView'&&best){let e=best,job=PrenderQueue.then(()=>!a.request||a.request===PviewerID?PfrontView(e,a.w):null);PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'frontView',pixels,w:a.w,request:a.request,run:a.run},pixels?[pixels.buffer]:[])}else if(a.type==='view'&&best){let e=best,job=PrenderQueue.then(()=>!a.request||a.request===PviewerID?Pview(e,a.az,a.el,a.w,a.geometry,a.physicalOnly):null);PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'view',pixels,w:a.w,token:a.token,request:a.request,run:a.run},pixels?[pixels.buffer]:[])}else if(a.type==='audit'&&best){let angles=[],e=best,sid=PviewerID;for(let el of [-45,0,45])for(let az=0;az<360;az+=45)angles.push([az,el]);angles.push([0,90],[0,-90],[22.5,22.5],[112.5,22.5],[202.5,-22.5],[292.5,-22.5]);for(let i=0;i<angles.length&&PviewerID===sid;i++){let [az,el]=angles[i],job=PrenderQueue.then(()=>PviewerID===sid?Pview(e,az,el,a.w,a.geometry,a.physicalOnly):null);PrenderQueue=job.catch(()=>{});let pixels=await job;if(!pixels||PviewerID!==sid)break;postMessage({type:'audit',pixels,w:a.w,i,az,el,request:a.request,run:a.run},[pixels.buffer]);await new Promise(r=>setTimeout(r,0))}postMessage({type:'auditDone',request:a.request,run:a.run})}else if(a.type==='gamepack'&&best){let files=await PgamePack(a.opts||{}),blob=await zip(files);postMessage({type:'gamepack',blob,manifest:files.map(f=>[f.name,f.data.length])})}else if(a.type==='export'&&best){let d=Uint8Array.from(best.raw||best.d,v=>Math.round(v*255));postMessage({type:'export',density:d,calibration:PrenderMap?.map,calibrationWidth:PrenderMap?.w,billows:best.form,roughness:best.rough,n:N,sun,coef:best.C,history,physicsMode:best.physicsMode,microStrength:best.microStrength,extinctionScale:best.extinctionScale})}}catch(e){postMessage({type:'error',error:String(e.stack||e)})}};
+onmessage=async ev=>{try{let a=ev.data;if(a.type==='viewer-port'){PviewerPort=a.port;if(a.receiver)PviewerPort.onmessage=e=>PinstallSnapshot(e.data);return}if(a.type==='snapshot'){PsendSnapshot(a);return}if(a.Pjob){try{let p=await Phandle(a);postMessage({id:a.id,value:p.value},p.transfer||[])}catch(e){postMessage({id:a.id,error:String(e.stack||e)})}return;}if(a.type==='fit'){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;if(a.full)PFULL.set(a.n,a.full);if(a.reference)PFULL.set(a.reference.w,a.reference.full);for(let q of (a.options?.fine||[]))if(q.full)PFULL.set(q.n,q.full);await Pfit(a.pixels,a.n,a.rounds,false,a.options||{})}else if(a.type==='refine'&&best)await Pfit(null,N,a.rounds,true,a.options||{});else if(a.type==='stop'){stopped=true;serial++;if(!Pactive)postMessage({type:'stopped'})}else if(a.type==='full'&&best){if(a.full)PFULL.set(a.w,a.full);let e=best;let job=PrenderQueue.then(()=>Pfull(e,a.w,a.pixels));PrenderQueue=job.catch(()=>{});let m=await job,copies=new Map(),out={};for(let [k,v] of Object.entries(m)){if(ArrayBuffer.isView(v)){if(!copies.has(v))copies.set(v,v.slice());out[k]=copies.get(v)}else out[k]=v}postMessage({type:'full',...out},Ptransfer(out))}else if(a.type==='frontView'&&best){let e=best,job=PrenderQueue.then(()=>!a.request||a.request===PviewerID?PfrontView(e,a.w):null);PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'frontView',pixels,w:a.w,request:a.request,run:a.run},pixels?[pixels.buffer]:[])}else if(a.type==='view'&&best){let e=best,job=PrenderQueue.then(()=>!a.request||a.request===PviewerID?Pview(e,a.az,a.el,a.w,a.geometry,a.physicalOnly):null);PrenderQueue=job.catch(()=>{});let pixels=await job;postMessage({type:'view',pixels,w:a.w,token:a.token,request:a.request,run:a.run},pixels?[pixels.buffer]:[])}else if(a.type==='audit'&&best){let angles=[],e=best,sid=PviewerID;for(let el of [-45,0,45])for(let az=0;az<360;az+=45)angles.push([az,el]);angles.push([0,90],[0,-90],[22.5,22.5],[112.5,22.5],[202.5,-22.5],[292.5,-22.5]);for(let i=0;i<angles.length&&PviewerID===sid;i++){let [az,el]=angles[i],job=PrenderQueue.then(()=>PviewerID===sid?Pview(e,az,el,a.w,a.geometry,a.physicalOnly):null);PrenderQueue=job.catch(()=>{});let pixels=await job;if(!pixels||PviewerID!==sid)break;postMessage({type:'audit',pixels,w:a.w,i,az,el,request:a.request,run:a.run},[pixels.buffer]);await new Promise(r=>setTimeout(r,0))}postMessage({type:'auditDone',request:a.request,run:a.run})}else if(a.type==='gamepack'&&best){let files=await PgamePack(a.opts||{}),blob=await zip(files);postMessage({type:'gamepack',blob,manifest:files.map(f=>[f.name,f.data.length])})}else if(a.type==='export'&&best){let d=Uint8Array.from(best.raw||best.d,v=>Math.round(v*255));postMessage({type:'export',density:d,calibration:PrenderMap?.map,calibrationWidth:PrenderMap?.w,billows:best.form,roughness:best.rough,n:N,sun,coef:best.C,history,physicsMode:best.physicsMode,microStrength:best.microStrength,extinctionScale:best.extinctionScale})}}catch(e){postMessage({type:'error',error:String(e.stack||e)})}};
 </script><script>
 const $=id=>document.getElementById(id), engineURL=URL.createObjectURL(new Blob([$ ('engine').textContent],{type:'application/javascript'})),worker=new Worker(engineURL),viewer=new Worker(engineURL),channel=new MessageChannel();worker.postMessage({type:'viewer-port',port:channel.port1},[channel.port1]);viewer.postMessage({type:'viewer-port',port:channel.port2,receiver:true},[channel.port2]);let image=null,target=null,latest=null,busy=false,ready=false,hasPreview=false,phase='idle',az=0,el=0,token=0,history=[],size=96,filename='',runStart=0,drag=null,fitRun=0,snapshotRequest=0,snapshotFlight=0,snapshotQueued=false,viewerRequest=0,viewerReady=false,frontShown=false,frontRef=null,auditing=false,packing=false,snapshotLabel='';
 const lin=x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4;
@@ -2808,7 +3079,7 @@ function segment(n,fullOnly=false){const cv=document.createElement('canvas');cv.
 function displayTarget(){put($('target'),target.full.map((v,i)=>i%4===3?255:v),size)}
 $('file').onchange=async()=>{let f=$('file').files[0];if(!f||busy||packing)return;try{image=await createImageBitmap(f);filename=f.name;resetPreview();size=+$('quality').value;target=segment(size);displayTarget();$('status').textContent=`Loaded ${filename} · ${target.mode} segmentation. Ready to fit.`;setBusy(false)}catch(e){$('status').textContent=e.message;image=null;setBusy(false)}};
 for(let id of ['quality','bg'])$(id).onchange=()=>{if(image&&!busy){try{size=+$('quality').value;target=segment(size);displayTarget();resetPreview();setBusy(false);$('status').textContent='Ready to fit.'}catch(e){$('status').textContent=e.message}}};
-$('fit').onclick=()=>{try{stopRequested=false;frontShown=false;frontRef=null;size=+$('quality').value;target=target||segment(size);displayTarget();resetPreview();phase='fit';history=[];$('highscore').textContent='Fitting rounded geometry; repeat inputs may reuse the locally cached model.';setBusy(true);void keepAwake();runStart=performance.now();$('progress').value=0;$('status').textContent='Building rounded 3D volumes…';let fine=[1.5,2].map(k=>Math.min(192,Math.round(size*k/8)*8)).filter((v,i,a)=>v>size&&a.indexOf(v)===i).map(k=>{let q=segment(k);return {n:k,pixels:q.pixels,full:q.full}});let pixels=target.pixels.slice(),full=target.full.slice();worker.postMessage({type:'fit',transparent:target.mode==='alpha',pixels,full,n:size,rounds:12,options:{fine,run:fitRun}},[pixels.buffer,full.buffer,...fine.flatMap(q=>[q.pixels.buffer,q.full.buffer])])}catch(e){$('status').textContent=e.message;setBusy(false)}};
+$('fit').onclick=()=>{try{stopRequested=false;frontShown=false;frontRef=null;size=+$('quality').value;target=target||segment(size);displayTarget();resetPreview();phase='fit';history=[];$('highscore').textContent='Fitting 3D billows and water density; repeat inputs may reuse the locally cached model.';setBusy(true);void keepAwake();runStart=performance.now();$('progress').value=0;$('status').textContent='Building rounded 3D volumes…';let fine=[1.5,2].map(k=>Math.min(192,Math.round(size*k/8)*8)).filter((v,i,a)=>v>size&&a.indexOf(v)===i).map(k=>{let q=segment(k);return {n:k,pixels:q.pixels,full:q.full}});let pixels=target.pixels.slice(),full=target.full.slice(),rw=referenceWidth(),reference={w:rw,full:segment(rw,true).full};worker.postMessage({type:'fit',reference,transparent:target.mode==='alpha',pixels,full,n:size,rounds:12,options:{fine,run:fitRun}},[pixels.buffer,full.buffer,reference.full.buffer,...fine.flatMap(q=>[q.pixels.buffer,q.full.buffer])])}catch(e){$('status').textContent=e.message;setBusy(false)}};
 let wake=null,stopRequested=false,converged=false;
 try{$('refine').checked=localStorage.getItem('continuous-refinement')==='true'}catch{}
 const continuous=()=>$('refine').checked;
