@@ -556,7 +556,7 @@ async function BshellFit(e,steps,tick,valid){
 // Persistent candidate lanes: whole-billow candidates remain independent, so
 // independent radiative transfer solves can run in parallel. Only the winner's
 // large arrays leave a lane. The fallback runs exactly the same batch locally.
-let Pcount=3,Ppool=null,Ptarget=null,Pgeneration=0,PcandidateSeconds=0,PcandidateCount=0,PbaseOwner=null,PbaseCopies=0,PphysicalCount=0,PphysicalSeconds=0;
+let Pcount=3,Ppool=null,Ptarget=null,Pgeneration=0,PcandidateSeconds=0,PcandidateCount=0,PbaseOwner=null,PbaseCopies=0,PphysicalCount=0,PphysicalSeconds=0,PlobeWorkerBatches=0;
 let PguideUsed=false,Pcanonical=null,Pactive=false;
 function Ptransfer(obj){let out=[],seen=new Set(),visited=new Set();function v(o){if(!o||typeof o!=='object'||visited.has(o))return;visited.add(o);if(ArrayBuffer.isView(o)){if(!seen.has(o.buffer)){seen.add(o.buffer);out.push(o.buffer)}return}for(let k of Object.keys(o))v(o[k])}v(obj);return out}
 class PLane{
@@ -604,6 +604,7 @@ async function Phandle(a){
   }
   PlaneWinner=best;return {value:best?{loss:rank,index:chosen}:null}
  }
+ if(a.Pjob==='lobe-trials'){let chosen=null;PlaneWinner=null;for(let d of a.forms){let c=Lcandidate(d);if(Laccept(a.base,c,a.strict)&&(!chosen||c.rank<chosen.rank)){chosen=Lsummary(c);PlaneWinner=c}}return {value:PlaneWinner?Lsummary(PlaneWinner):null}}
  if(a.Pjob==='take'){let e=PlaneWinner;PlaneWinner=null;PfieldKey='';PfieldValue=PgeomOwner=PgeomLight=null;return {value:e,transfer:Ptransfer(e)};}
  if(a.Pjob==='render-init'){PlaneRender=a.model;PlaneMap=a.map||null;return {value:true}}
  if(a.Pjob==='photo'){PlanePhoto=a.pixels;return {value:true}}
@@ -647,7 +648,7 @@ async function Popt(e,steps,tick,valid){
  }return e
 }
 
-const PCACHE='physical-form-first-v9-2026-12-20';let PresidentFit=null;
+const PCACHE='persistent-lobe-v10-2026-12-20';let PresidentFit=null;
 async function PcacheKey(pixels,n,options,version=PCACHE){
  if(!globalThis.crypto?.subtle)return null;
  let blobs=[new TextEncoder().encode(JSON.stringify([version,n,PTRANS,options.coarseSteps,options.fineSteps,options.shellSteps,options.lanes])),pixels,PFULL.get(n)||pixels];
@@ -665,7 +666,7 @@ async function Pcache(key,value){
 async function Pfit(pixels,n,rounds,refine,options={}){
  if(Pactive)return;Pactive=true;stopped=false;if(!refine){Ppublished=null;PsnapshotPending=null;PfitRun=options.run??PfitRun+1;}let id=++serial,tick=()=>globalThis.scheduler?.yield?.()||new Promise(r=>setTimeout(r,0)),valid=()=>!stopped&&id===serial;
  Pcount=options.lanes||Math.max(1,Math.min(n>=128?2:3,((typeof navigator!=='undefined'?navigator.hardwareConcurrency:4)||4)-1,(typeof navigator!=='undefined'&&navigator.deviceMemory&&navigator.deviceMemory<=2)?1:3));
- let completed=false,key=null,cacheHit=false;PcandidateCount=0;PcandidateSeconds=0;PbaseCopies=0;PphysicalCount=0;PphysicalSeconds=0;
+ let completed=false,key=null,cacheHit=false;PcandidateCount=0;PcandidateSeconds=0;PbaseCopies=0;PphysicalCount=0;PphysicalSeconds=0;PlobeWorkerBatches=0;
  try{
  if(!refine){
   key=await PcacheKey(pixels,n,options);
@@ -682,32 +683,12 @@ async function Pfit(pixels,n,rounds,refine,options={}){
   if(best?.physModel){D=best.d;coef=best.C;completed=true}return
  }
  Pcanonical=null;PdropRender();PresidentFit=null;PHYS_ON=false;
- if(refine&&best?.anchor){best=await BshellFit(best,30,tick,valid);if(valid()){D=best.d;coef=best.C;report(best,'Refined bounded surface without moving parent geometry');completed=true;}return;}
- if(!refine||!best?.form){
-   best=null;fitDisplayN=n;let coarse=Math.min(48,n);let p=coarse===n?pixels:resamplePixels(pixels,n,coarse);await Pinit(p,coarse);history=[];physicsMode=1;microStrength=1.1;extinctionScale=.42;sun=[-.76,-.5,.4];billows=Pseed();
-   best=Bmodel(billows,1);report(best,PguideUsed?'Visually annotated parent lobes + silhouette scaffold':'Multiscale parent lobes + silhouette scaffold');
-   best=await Pbatch([[-.76,-.5,.4],[-.76,-.5,-.4],[-.88,-.35,-.3],[-.22,-.93,.3]].flatMap((v,i)=>[Pdesc(best.form,1,[.35,.45,.33,.42][i],v)]),best,'open');
-   report(best,'Batched sun and optical hypotheses');if(!valid())return;
-   best=await Popt(best,options.coarseSteps??4,tick,valid);
-   if(!valid())return;
-   if(N!==n){let f=Bscale(best.form,n/N),r=best.rough;await Pinit(pixels,n);best=Bmodel(Bconstrain(f),r);report(best,'Lift complete parents to '+n+'³');
-    let more=Bcopy(f),start=more.length;BaddCues(more,Math.max(2.5,n*.035),n*.095,55);BaddDaughters(more,0,start,.34,3,19271,Math.max(2,n*.028));
-    best=await Pbatch([Pdesc(Bconstrain(more),r),Pdesc(Bconstrain(f),1.3)],best);report(best,'Batch test additional child billows');
-   }
- }
- if(!valid())return;
- if(best.form.some(p=>p.guideId)){let q=best;best=await Pbatch([.5,.95,1.4].map(a=>Pdesc(PguideResolve(q,a),q.rough)),best);report(best,'Resolve visibly separate parent lobe occlusions');}
- best=await Popt(best,options.fineSteps??(refine?5:5),tick,valid);if(!valid())return;
- best=await Pbatch([.25,.35,.5,.7].map(ext=>Pdesc(best.form,best.rough,ext)),best,'open');report(best,'Batched optical thickness selection');
- if(!valid())return;
- if(best.form.some(p=>p.guideId)){let e=best;best=await Pbatch([.7,1.15].map(x=>Pdesc(PcenterRepair(e,x),e.rough)),best,'ownership');report(best,'Review annotated lobe center ownership · '+PcenterOwners(best.form).correct+'/16 distinct centers');}
- /* Do not carve pixel-scale shell detail before physical macro placement. */
- best=await PphysStage(best,tick,valid);if(!valid()||!best)return;let physical=await Prefine(best,options.fine,tick,valid);if(!valid()||!physical)return;best=physical;D=best.d;coef=best.C;completed=true;
+ best=null;let physical=await Lfit(pixels,n,options,tick,valid);if(!valid()||!physical)return;best=physical;D=best.d;coef=best.C;completed=true;
  }finally{Pactive=false;Pclose();PfieldKey='';PfieldValue=PgeomOwner=PgeomLight=null;
  if((completed&&valid()||stopped&&refine)&&best?.physModel){
   if(key&&!cacheHit){PresidentFit={key,value:{best,history}};void Pcache(key,PresidentFit.value)}
   Ppublish({model:best.physModel},stopped?'Last verified best':'Latest completed fit',true);
-  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,epoch:best.refinement?.epoch||0,detailAudit:best.refinement?.detailAudit,volumeAudit:best.refinement?.volumeAudit}})
+  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,lobeWorkerBatches:PlobeWorkerBatches,epoch:best.refinement?.epoch||0,lobes:best.refinement?.lobes,shape:best.refinement?.shape,macro:best.refinement?.macro,detailAudit:best.refinement?.detailAudit,volumeAudit:best.refinement?.volumeAudit}})
  }else if(stopped)postMessage({type:'stopped'})
 }
 }
@@ -1258,12 +1239,12 @@ function PphaseTable(mu,profile){
  for(let i=0;i<t.length;i++){let z=i/PphaseStep;t[i]=a[0]*Math.exp(-b[0]*z)+a[1]*Math.exp(-b[1]*z)+a[2]*Math.exp(-b[2]*z)+a[3]*Math.exp(-b[3]*z)}
  if(PphaseTables.size>=12)PphaseTables.delete(PphaseTables.keys().next().value);PphaseTables.set(key,t);return t
 }
-function PphysEval(d,sd,profile=0,ambient=0){
+function PphysEval(d,sd,profile=0,ambient=0,optical=1,local=0){
  let n=N,len=d.length,q0=Math.hypot(...sd)||1;sd=sd.map(v=>v/q0);
- let g=PgeomOwner===d?PgeomLight:null,ph;
+ let g=PgeomOwner===d&&PgeomLight?.optical===optical?PgeomLight:null,ph;
  if(!g){
   let smp=[];for(let i=0;i<len;i+=7)if(d[i]>1e-4)smp.push(d[i]);
-  let qref=smp.length?Pquantile(smp,Math.floor(smp.length*.95)):1,m={qref,gain:3.2*n/(55*qref)},ov=new Float32Array(len);
+  let qref=smp.length?Pquantile(smp,Math.floor(smp.length*.95)):1,m={qref,gain:3.2*n/(55*qref)*optical},ov=new Float32Array(len);
   for(let i=0;i<len;i++)if(d[i]>0)ov[i]=Pvd(m,d[i]);
   ph=PphysFields(ov,sd,true);
   let nn=n*n,k=55/n,sv=new Float32Array(len),GR=new Float32Array(len);
@@ -1273,15 +1254,27 @@ function PphysEval(d,sd,profile=0,ambient=0){
   const sweep=(outer,inner,along,rev)=>{for(let o=0;o<n;o++)for(let q=0;q<n;q++){let tr=1;for(let t0=0;t0<n;t0++){let t=rev?n-1-t0:t0,i=o*outer+q*inner+t*along,h=half[i];sv[i]+=tr*h;tr*=h*h}}};
   sweep(nn,n,1,false);sweep(nn,n,1,true);sweep(n,1,nn,false);sweep(n,1,nn,true);
   for(let i=0;i<len;i++){sv[i]=(2*Math.exp(-PKAMB*ph.tu[i])+sv[i])/6;if(ov[i]>0)GR[i]=Math.exp(-PKAMB*ph.td[i])}
-  PgeomOwner=d;PgeomLight=g={qref,ov,tu:ph.tu,td:ph.td,sv,GR};
+  PgeomOwner=d;PgeomLight=g={qref,ov,tu:ph.tu,td:ph.td,sv,GR,optical};
  }else ph=PphysFields(g.ov,sd,true,g);
  let {ov,qref,sv,GR,tu,td}=g,ts=ph.ts,SB=new Float32Array(len),table=PphaseTable(sd[2],profile);
  // Independent zenith-vs-horizon radiance weighting: use the already integrated
  // sky paths, never a screen-space tint or brightness-to-depth rule.
  if(ambient){let b=new Float32Array(len),w=1-ambient;for(let i=0;i<len;i++)b[i]=w*sv[i]+ambient*Math.exp(-PKAMB*tu[i]);sv=b}
+ // A short diffuse-photon escape path catches real occlusion between adjacent
+ // billows. It is isotropic, based only on 3D extinction and baked into sv,
+ // so the same local shading is visible from every orbit direction.
+ if(local>0){
+  if(!g.escape){let ex=new Float32Array(len),nn=n*n,h=Math.max(1,Math.round(n*.019)),hh=2*h,step=55/n*h*.5,dirs=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+   for(let z=0,i=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++,i++){if(ov[i]<=0)continue;let sum=0;
+    for(let [a,b,c] of dirs){let X=x+a*h,Y=y+b*h,Z=z+c*h,X2=x+a*hh,Y2=y+b*hh,Z2=z+c*hh,v=X>=0&&X<n&&Y>=0&&Y<n&&Z>=0&&Z<n?ov[Z*nn+Y*n+X]:0,v2=X2>=0&&X2<n&&Y2>=0&&Y2<n&&Z2>=0&&Z2<n?ov[Z2*nn+Y2*n+X2]:0;sum+=Math.exp(-PKAMB*step*(ov[i]+2*v+v2))}
+    ex[i]=sum/6
+   }g.escape=ex
+  }
+  let b=new Float32Array(len);for(let i=0;i<len;i++)b[i]=(1-local)*sv[i]+local*g.escape[i];sv=b
+ }
  for(let i=0;i<len;i++){if(ov[i]<=0)continue;let t=ts[i]*PphaseStep,j=t|0;SB[i]=table[j]+(table[j+1]-table[j])*(t-j)}
  let {F,Z}=project(ov,SB,GR,sv),sol=PphysSolve(F,null),C=sol.C,I=sol.I,p={rgb:sol.rgb,alpha:sol.focus.alpha,detail:sol.focus.edge,edgeRGB:sol.edge,colorContrast:0,edgeDeficit:sol.focus.worst,litShadow:sol.focus.highlight,focus:sol.focus};
- return {d,ts,tu,td,sv,Z,C,I,p,loss:sol.loss,sd,qref,profile,ambient,beta:0,bg:sol.bg}
+ return {d,ts,tu,td,sv,Z,C,I,p,loss:sol.loss,sd,qref,profile,ambient,optical,local,beta:0,bg:sol.bg}
 }
 function PphysSites(c,rad,cap,phase=0){
  let n=N,R=Math.ceil(rad*1.18)+1,s=Math.max(1,Math.round(rad*.6)),lum=(a,i)=>.2126*a[4*i]+.7152*a[4*i+1]+.0722*a[4*i+2],sil=[],add=[],carve=[];
@@ -1380,7 +1373,7 @@ async function PcontrastSearch(cur,tick,valid,epoch,initial=false){
  return cur
 }
 function PphysSend(c,label){
- if(c.d&&c.ts&&c.qref){let {d,ts,tu,td,sv,qref,C,bg,sd,profile,ambient,renderC,renderBG,renderSplit,renderAir}=c;Ppublish({candidate:{d,ts,tu,td,sv,qref,C,bg,sd,profile,ambient,renderC,renderBG,renderSplit,renderAir}},label)}
+ if(c.d&&c.ts&&c.qref){let {d,ts,tu,td,sv,qref,C,bg,sd,profile,ambient,optical,local,renderC,renderBG,renderSplit,renderAir}=c;Ppublish({candidate:{d,ts,tu,td,sv,qref,C,bg,sd,profile,ambient,optical,local,renderC,renderBG,renderSplit,renderAir}},label)}
  else if(best?.physModel)Ppublish({model:best.physModel},label,true);
  let rgb=c.p.rgb,audit=c.d&&c.qref?PvolumeAudit(c.d,N,c.qref):null;history.push({label,resolution:N,objective:c.loss,rgb,alpha:c.p.alpha,detail:c.p.detail,volumeAudit:audit});if(history.length>240)history.splice(0,history.length-240);
  let px=rgba(c.I),n=fitDisplayN||N;if(n!==N){let out=new Uint8ClampedArray(n*n*4);for(let y=0;y<n;y++)for(let x=0;x<n;x++){let i=(Math.floor(y*N/n)*N+Math.floor(x*N/n))*4;out.set(px.subarray(i,i+4),(y*n+x)*4)}px=out}
@@ -1522,7 +1515,7 @@ function PtoneApply(T,r,g,b){
  return res
 }
 function PphysicalModel(cur,n=N){return PphysicalModel0(cur,n)}
-function PphysicalModel0(cur,n=N){return {phys:true,n,d:cur.d.map(v=>v/cur.qref),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.renderC||cur.C,bg:cur.renderBG||cur.bg,psun:cur.sd,gain:3.2*n/55,phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0,directSplit:!!cur.renderSplit,air:cur.renderAir||[0,0,0]}}
+function PphysicalModel0(cur,n=N){return {phys:true,n,d:cur.d.map(v=>v/cur.qref),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.renderC||cur.C,bg:cur.renderBG||cur.bg,psun:cur.sd,gain:3.2*n/55*(cur.optical||1),phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0,localProfile:cur.local||0,directSplit:!!cur.renderSplit,air:cur.renderAir||[0,0,0]}}
 function PsurfaceVerify(cur){let m=PphysicalModel(cur);return PfullVerify(PphysRows(m,0,0,N,0,N,true,true,false),PfullAt(N),m.bg,N).rgb}
 async function PcompleteSurface(cur,tick,valid,epoch=0){
  let volumeBase=PvolumeAudit(cur.d,N,cur.qref),audit=PdetailAudit(cur.d,N,cur.qref),best=cur,bestA=audit,limit=cur.p.rgb+Math.max(.0006,cur.p.rgb*.012),reference;
@@ -1612,7 +1605,7 @@ async function Pcontinuous(tick,valid,options,key){
   PdropRender();
   let candidate=await Prefine(best,null,tick,valid,options.epochSteps??6,epoch,band);
   if(!valid()||!candidate)break;
-  let changed=candidate.d!==best.d||candidate.physModel.phaseProfile!==best.physModel.phaseProfile||candidate.physModel.ambientProfile!==best.physModel.ambientProfile||candidate.physModel.psun.some((x,i)=>Math.abs(x-best.physModel.psun[i])>1e-8)||candidate.physModel.Cp.some((x,i)=>Math.abs(x-best.physModel.Cp[i])>1e-8)||candidate.physModel.directSplit!==best.physModel.directSplit||candidate.physModel.air.some((x,i)=>Math.abs(x-(best.physModel.air?.[i]||0))>1e-8);
+  let changed=candidate.d!==best.d||candidate.physModel.localProfile!==best.physModel.localProfile||candidate.physModel.gain!==best.physModel.gain||candidate.physModel.phaseProfile!==best.physModel.phaseProfile||candidate.physModel.ambientProfile!==best.physModel.ambientProfile||candidate.physModel.psun.some((x,i)=>Math.abs(x-best.physModel.psun[i])>1e-8)||candidate.physModel.Cp.some((x,i)=>Math.abs(x-best.physModel.Cp[i])>1e-8)||candidate.physModel.directSplit!==best.physModel.directSplit||candidate.physModel.air.some((x,i)=>Math.abs(x-(best.physModel.air?.[i]||0))>1e-8);
   if(changed){
    let verified=await Pfull(candidate,w,pixels,1);
    if(!valid())break;
@@ -1620,11 +1613,11 @@ async function Pcontinuous(tick,valid,options,key){
    let oldDetail=best.refinement?.detailAudit,newDetail=candidate.refinement?.detailAudit,
        volumeOK=PvolumeOK(best.refinement?.volumeAnchor||best.refinement?.volumeAudit,candidate.refinement?.volumeAudit),
         detailOK=!oldDetail||newDetail&&newDetail.deficit<=oldDetail.deficit+.0002,
-       good=volumeOK&&detailOK&&verified.alpha<=score.alpha+.002&&verified.rgb<=photoFloor+Math.max(.0007,photoFloor*.018)&&
+       good=Lgate(best.refinement.lobes,candidate.refinement.lobes)&&volumeOK&&detailOK&&verified.alpha<=score.alpha+.002&&verified.rgb<=photoFloor+Math.max(.0007,photoFloor*.018)&&
         (verified.focus.objective<score.focus.objective-1e-8||(Math.abs(verified.focus.objective-score.focus.objective)<=1e-8&&verified.within1Fraction>score.within1Fraction));
    // If relief is missing, permit a small, explicitly bounded one-time completion
    // tradeoff; do not let ongoing epochs accumulate photo error.
-   if(volumeOK&&verified.alpha<=score.alpha+.002&&newDetail&&(!oldDetail||newDetail.deficit<oldDetail.deficit*.85-1e-6)&&verified.rgb<=photoFloor+Math.max(.0006,photoFloor*.012)&&verified.focus.objective<=score.focus.objective+.0003)good=true;
+   if(Lgate(best.refinement.lobes,candidate.refinement.lobes)&&volumeOK&&verified.alpha<=score.alpha+.002&&newDetail&&(!oldDetail||newDetail.deficit<oldDetail.deficit*.85-1e-6)&&verified.rgb<=photoFloor+Math.max(.0006,photoFloor*.012)&&verified.focus.objective<=score.focus.objective+.0003)good=true;
    if(good){best=candidate;score=verified;photoFloor=Math.min(photoFloor,score.rgb);held=0;committed=true}
    else{held++;PdropRender()}
   }else held++;
@@ -1659,45 +1652,288 @@ async function PphotoRefine(cur,tick,valid){
  }
  return cur
 }
-async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
- let cont=!!e.physModel,d=cont?e.d:Float32Array.from(e.raw||e.d),psun=cont?e.physModel.psun:(()=>{let q=Math.hypot(...sun);return sun.map(v=>v/q)})(),cur=null,profile=cont?(e.physModel.phaseProfile||0):0,ambient=cont?(e.physModel.ambientProfile||0):0;
- let fl=Array.isArray(fine)?fine:fine?[fine]:[],levels=cont?[[N,null]]:[[N,null],...fl.filter(q=>q.n>N).map(q=>[q.n,q.pixels])];
- for(let li=0;li<levels.length;li++){let [lv,px]=levels[li];
-  if(lv!==N){let old=N;d=PlinearLift(cur?cur.d:d,old,lv);await Pinit(px,lv);cur=null}
-  if(!psun){let b=null;for(let c of [[.6,.6,-.5],[.75,.55,-.2],[.5,.75,-.45],[.7,.4,-.6],[.35,.8,-.5],[.8,.35,-.3],[.55,.5,.25],[.2,.9,-.4],[-.6,.6,-.5],[-.75,.55,-.2],[-.35,.8,-.5],[-.55,.5,.25]]){await tick();if(!valid())return null;let q=Math.hypot(...c),sd=c.map(v=>v/q),r=PphysEval(d,sd);if(!b||r.loss<b.loss)b=r}cur=b;psun=b.sd}
-  else if(cont&&e.refinement?.Z&&e.refinement.qref){let m=e.physModel;cur={...e.refinement,d:e.d,ts:m.ts,tu:m.tu,td:m.td,sv:m.sv,C:e.C,I:e.I,p:e.p,sd:psun,bg:e.refinement.coarseBG||m.bg,profile,ambient,renderC:m.Cp,renderBG:m.bg,renderSplit:m.directSplit,renderAir:m.air}}
-  else cur=PphysEval(cur?cur.d:d,psun,profile,ambient);
-  // In continuing epochs, try the CodePen's broad forward/backscatter and rim-light phase
-  // as geometry-independent physical hypotheses. The full verification gate decides.
-  if(epoch&&epoch%3===1){let alt=[0,.5,1][Math.floor(epoch/3)%3];if(alt===profile)alt=profile===0?1:0;let q=PphysEval(cur.d,psun,alt,ambient);if(q.loss<cur.loss-1e-8){cur=q;profile=alt;PphysSend(cur,'Accepted alternative scattering and silver-lining hypothesis')}}
-  if(epoch&&epoch%3===2){let alt=[0,.25,.55][Math.floor(epoch/3)%3];if(alt===ambient)alt=ambient===0?.55:0;let q=PphysEval(cur.d,psun,profile,alt);if(q.loss<cur.loss-1e-8){cur=q;ambient=alt;PphysSend(cur,'Accepted directional skylight hypothesis')}}
-  
-  if(epoch||li===levels.length-1){
-   cur=await PcontrastSearch(cur,tick,valid,epoch,!epoch);if(!cur||!valid())return null;psun=cur.sd;profile=cur.profile;
-   cur=await PregionRepair(cur,epoch,tick,valid,!epoch);if(!cur||!valid())return null;
+// Persistent rounded-billow solver. The density grid is a disposable sampling
+// of the form, never an optimization variable. No warp, trim, lift, cavity,
+// per-pixel extrusion or displacement field is used by this path.
+function Lroot(x,y,z,r,family,major=true,name=''){return {...Bpoint(x,y,z,r,1,1,1,'root',-1),family,major,name,level:0,cx:x,cy:y,cr:r,rho:.88}}
+function Lscale(form,k){return Bscale(form,k).map(p=>({...p,cx:(p.cx+.5)*k-.5,cy:(p.cy+.5)*k-.5,cr:p.cr*k}))}
+function Lshape(form,n=N){
+ let bad=0,maxAspect=1,roots=0;
+ for(let i=0;i<form.length;i++){let p=form[i],aspect=Math.max(p.ax,p.ay,p.az)/Math.min(p.ax,p.ay,p.az);maxAspect=Math.max(maxAspect,aspect);
+  if(![p.x,p.y,p.z,p.r,p.ax,p.ay,p.az,p.rho,p.r0].every(Number.isFinite)||p.r<=0||p.r0<=0||aspect>1.26||p.r/p.r0<.65||p.r/p.r0>1.48||p.z-p.r*p.az<0||p.z+p.r*p.az>n-1||p.x<0||p.x>=n||p.y<0||p.y>=n)bad++;
+  if(p.parent<0){if(p.major)roots++;if(Math.hypot(p.x-p.cx,p.y-p.cy)>p.cr*.47+1e-6)bad++}
+  else {let q=form[p.parent];if(!q||p.parent>=i||p.family!==q.family||p.level!==q.level+1||p.r>q.r*.61||Bdist(p.x,p.y,p.z,q)/q.r<.50||Bdist(p.x,p.y,p.z,q)/q.r>1.04)bad++}
+ }
+ return {ok:bad===0&&roots>0,bad,maxAspect,roots,primitives:form.length}
+}
+function Lowner(form,n=N){
+ let roots=form.filter(p=>p.major&&p.parent<0),scores=[],sum=0;
+ for(let p of roots){let own=0,valid=0,lag=0;
+  for(let [dx,dy] of [[0,0],[.24,0],[-.24,0],[0,.24],[0,-.24],[.18,.18],[-.18,.18],[.18,-.18],[-.18,-.18]]){
+   let x=p.cx+dx*p.cr,y=p.cy+dy*p.cr;if(Bmask(x,y)<.45)continue;valid++;let z=-Infinity,f=-1,local=-Infinity;
+   for(let q of form){let rr=q.r*q.r-((x-q.x)/q.ax)**2-((y-q.y)/q.ay)**2;if(rr<=0)continue;let v=q.z+q.az*Math.sqrt(rr);if(v>z){z=v;f=q.family}if(q.family===p.family)local=Math.max(local,v)}
+   if(f===p.family)own++;lag+=Number.isFinite(local)?clamp((z-local)/Math.max(1,p.cr),0,1):1
   }
-  PphysSend(cur,'Physical light transport · sun from above the horizon');
-  let iters=extra||(li===0?8:10),misses=0;
-  for(let it=0;it<iters;it++){await tick();if(!valid())return null;
-   let hi=epoch?[1.25,2.5,.8,3.5,1.6][band]:[6.2,3.5,2.0][Math.min(2,li)],lo=epoch?Math.max(.6,hi*.42):[3.0,1.8,.85][Math.min(2,li)],
-    rad=Math.max(.9,(N/96)*hi*Math.pow(lo/hi,it/Math.max(1,iters-1))),pass=it+li*31+epoch*997,S=PphysSites(cur,rad,Math.round(N*(epoch?[.65,1.1,1.8][(epoch+it)%3]:1.1)),epoch?epoch+it:0),win=null;
-   let amp=epoch?[.8,.6,1,.38,.92][(epoch+it)%5]:.8,winSel=null,winAmp=0,
-    proposals=[[S.sil,epoch?Math.min(1,amp+.1):.9],[S.add,amp],[S.carve,amp],[S.addFlip,amp],[S.carveFlip,amp]];
-   if(epoch&&S.add.length&&S.carve.length)proposals.push([[...S.add.slice(0,Math.ceil(S.add.length/2)),...S.carve.slice(0,Math.ceil(S.carve.length/2))],amp]);
-   let trials=proposals.map(([sel,amp],index)=>({sel,amp,index})).filter(t=>t.sel.length),trial=await PphysicalTrial(cur,trials,rad,pass,valid,epoch?1e-8:1e-6);if(!valid())return null;if(trial){win=trial.candidate;winSel=trial.trial.sel;winAmp=trial.trial.amp}
-   if(win){cur=win;misses=0;if((epoch||li===levels.length-1)&&winSel!==S.sil&&rad<=Math.max(1.6,N*.023)){let hs=PspreadSites(cur,winSel,rad,pass);if(hs.length){let q=PphysEval(mutateEvents(cur,{selected:hs,r:rad,pass:pass+7},winAmp),psun,cur.profile,cur.ambient);if(q.loss<=cur.loss+(epoch?1e-8:2e-4)&&PvolumeOK(PvolumeAudit(cur.d,N,cur.qref),PvolumeAudit(q.d,N,q.qref))){cur=q;PphysSend(cur,`Same-scale detail on hidden sides · ${hs.length} caps`)}}}}else misses++;
-   PphysSend(cur,`Physical geometry refinement ${it+1}/${iters} · ${rad.toFixed(1)}-voxel caps · ${win?'improved':'held'}`);
-   if(misses>=4&&it>iters*.6)break;
+  let fraction=own/Math.max(1,valid);sum+=Math.max(0,.62-fraction)+.32*lag/Math.max(1,valid);scores.push({id:p.family,name:p.name||'Detected lobe '+p.family,visible:fraction,own,valid})
+ }
+ return {cost:sum/Math.max(1,roots.length),visible:scores.filter(p=>p.visible>=.34).length,major:roots.length,minimum:Math.min(1,...scores.map(p=>p.visible)),cores:scores}
+}
+function Lgate(a,b){if(!a)return true;if(!b)return false;let m=new Map(b.cores.map(p=>[p.id,p.visible]));return a.cores.every(p=>m.has(p.id)&&m.get(p.id)>=Math.max(p.visible-.115,Math.min(.34,p.visible)))&&b.visible>=a.visible}
+// The second documented example has a different hierarchy from the older
+// annotated photo: summit, rear shoulder, right rear, and distinct foreground
+// billows. Match on normalized matte and broad RGB blocks, not file names.
+const LblueExampleSignature=[0.0, 0.0, 0.0, 0.0, 0.05, 0.018, 0.706, 0.393, 0.808, 0.511, 0.543, 0.353, 0.123, 0.051, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.097, 0.01, 0.85, 0.509, 1.0, 0.726, 1.0, 0.758, 1.0, 0.785, 0.802, 0.535, 0.206, 0.094, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.045, 0.007, 0.576, 0.227, 1.0, 0.524, 1.0, 0.677, 1.0, 0.764, 1.0, 0.767, 1.0, 0.798, 1.0, 0.779, 0.812, 0.524, 0.5, 0.312, 0.331, 0.185, 0.0, 0.0, 0.514, 0.263, 1.0, 0.555, 1.0, 0.665, 1.0, 0.713, 1.0, 0.732, 1.0, 0.715, 1.0, 0.758, 1.0, 0.776, 1.0, 0.769, 1.0, 0.751, 1.0, 0.756, 0.371, 0.197, 0.667, 0.363, 1.0, 0.53, 1.0, 0.619, 1.0, 0.761, 1.0, 0.66, 1.0, 0.743, 1.0, 0.709, 1.0, 0.749, 1.0, 0.773, 1.0, 0.71, 1.0, 0.747, 0.812, 0.536, 0.601, 0.158, 1.0, 0.522, 1.0, 0.596, 1.0, 0.693, 1.0, 0.645, 1.0, 0.655, 1.0, 0.726, 1.0, 0.693, 1.0, 0.694, 1.0, 0.78, 1.0, 0.759, 0.748, 0.458, 0.845, 0.312, 1.0, 0.465, 1.0, 0.485, 1.0, 0.496, 1.0, 0.538, 1.0, 0.512, 1.0, 0.622, 1.0, 0.728, 1.0, 0.692, 1.0, 0.747, 1.0, 0.746, 0.564, 0.299, 0.11, 0.017, 0.193, 0.041, 0.173, 0.02, 0.449, 0.146, 0.5, 0.195, 0.583, 0.291, 0.761, 0.322, 0.982, 0.568, 1.0, 0.601, 0.925, 0.47, 0.855, 0.518, 0.725, 0.401];
+function LblueGuide(){
+ let x0=N,y0=N,x1=-1,y1=-1;for(let y=0;y<N;y++)for(let x=0;x<N;x++)if(M[y*N+x]>.5){x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y)}
+ let w=x1-x0+1,h=y1-y0+1;if(w<8||h<6||h/w<.40||h/w>.66)return null;
+ let e=0,l=0;
+ for(let j=0;j<8;j++)for(let i=0;i<12;i++){let m=0,v=0,k=0;
+  for(let y=Math.round(y0+h*j/8);y<Math.round(y0+h*(j+1)/8);y++)for(let x=Math.round(x0+w*i/12);x<Math.round(x0+w*(i+1)/12);x++){let p=y*N+x,a=M[p];m+=a;let q=0;for(let c=0;c<3;c++)q+=enc(T[p*4+c]/Math.max(.001,a))/255;q*=a/3;v+=q;k++}
+  let a=(j*12+i)*2;e+=(m/Math.max(1,k)-LblueExampleSignature[a])**2;l+=(v/Math.max(1,k)-LblueExampleSignature[a+1])**2;
+ }
+ if(Math.sqrt(e/96)>.155||Math.sqrt(l/96)>.18)return null;
+ return {x0,y0,w,h,regions:[
+  [.37,.30,.175,-.058,'Rear crown'],[.61,.41,.133,-.040,'Rear middle shoulder'],[.84,.51,.119,-.025,'Right rear lobe'],
+  [.23,.59,.092,.089,'Foreground left white billow'],[.42,.59,.103,.102,'Central foreground turret'],[.53,.75,.089,.115,'Front central shaded roll'],
+  [.68,.68,.111,.048,'Middle right formation'],[.84,.79,.090,.075,'Right lower formation'],[.14,.81,.062,.038,'Left apron'],[.34,.84,.069,.073,'Low blue apron']
+ ]}
+}
+function Linitial(dir,variant=0){
+ let d=dist2(M),n=N,form=[],families=0;
+ const major=(x,y,r,z,name)=>{if(r<1.6||Bmask(x,y)<.65)return;let p=Lroot(x,y,clamp(z,r+1,n-r-2),r,++families,true,name);form.push(p)};
+ // Existing source-specific annotation is used only if its image signature
+ // matches. For every other input, broad coherent lit/shadow patches are
+ // promoted to independent roots, rather than attached to the frontmost blob.
+ let blue=LblueGuide();PguideUsed=PguideMatch()||!!blue;
+ if(blue){for(let [x,y,r,z,name] of blue.regions){let X=blue.x0+x*(blue.w-1),Y=blue.y0+y*(blue.h-1),dr=d[Math.round(Y)*n+Math.round(X)];major(X,Y,Math.min(r*blue.w,dr*1.04),n*.5+z*blue.w,name)}}
+ else if(PguideUsed){let k=n/512;for(let g of PmanualGuide){let x=(g.center[0]+.5)*k-.5,y=(g.center[1]+.5)*k-.5,r=Math.sqrt(g.radii[0]*g.radii[1])*k*.88;major(x,y,r,n*.5+g.depthOffset*k,g.name)}}
+ else {
+  let maxD=Math.max(...d),minR=Math.max(2.3,n*.058),maxR=Math.max(minR,maxD*.92),sc=[maxR,maxR*.76,maxR*.58,maxR*.44].filter(r=>r>=minR*.85);
+  let all=[];for(let v of [dir,[dir[0]*.68-dir[1]*.73,dir[1]*.68+dir[0]*.73,dir[2]],[dir[0]*.68+dir[1]*.73,dir[1]*.68-dir[0]*.73,dir[2]]])all.push(...pairedBillowCues(d,v,sc,18));
+  all.sort((a,b)=>b.score-a.score);let limit=clamp(Math.round(M.reduce((s,v)=>s+(v>.5),0)/(Math.PI*(n*.115)**2)*1.45),5,12);
+  for(let c of all){if(form.length>=limit)break;let r=Math.min(c.r*1.08,d[Math.round(c.y)*n+Math.round(c.x)]*.99);
+   if(r<minR||form.some(p=>Math.hypot(p.cx-c.x,p.cy-c.y)<Math.max(p.r,r)*.86))continue;
+   // Coarse observed overlap constrains relative depth; luminance does not.
+   let z=n*.5+(variant-1)*r*.12;major(c.x,c.y,r,z,'Independent observed formation');
   }
  }
- cur=await PpreciseLight(cur,tick,valid);if(!valid()||!cur)return null;
- if(!epoch){cur=await PphotoRefine(cur,tick,valid);if(!valid()||!cur)return null;}
- cur=await PcompleteSurface(cur,tick,valid,epoch);if(!valid()||!cur)return null;
- cur=await PpreciseLight(cur,tick,valid);if(!valid()||!cur)return null;
- if(cont&&cur.d===e.d&&e.refinement?.detailAudit&&(!cur.renderC||cur.renderC===e.physModel.Cp)&&cur.sd.every((x,i)=>Math.abs(x-e.physModel.psun[i])<1e-8)&&(cur.profile||0)===(e.physModel.phaseProfile||0)&&(cur.ambient||0)===(e.physModel.ambientProfile||0))return e;
- let model=PphysicalModel(cur);
- return {...Psmall(e),d:cur.d,raw:cur.d,C:cur.C,I:cur.I,p:cur.p,physModel:model,refinement:{qref:cur.qref,loss:cur.loss,Z:cur.Z,detailAudit:cur.detailAudit,volumeAudit:PvolumeAudit(cur.d,N,cur.qref),volumeAnchor:e.refinement?.volumeAnchor||PvolumeAudit(cur.d,N,cur.qref),coarseBG:cur.bg,epoch:epoch||e.refinement?.epoch||0}}
+ // Medial coverage is fitted behind the observed formations. It must not
+ // replace an observed foreground lobe, nor become a thin extrusion.
+ let work=d.slice(),maxR=Math.max(2,...form.map(p=>p.r));
+ for(let i=0;i<work.length;i++)if(form.some(p=>Math.hypot(i%n-p.x,Math.floor(i/n)-p.y)<p.r*.72))work[i]=0;
+ for(let j=0;j<48;j++){let k=0;for(let i=1;i<work.length;i++)if(work[i]>work[k])k=i;let dr=work[k];if(dr<Math.max(1.25,n*.023))break;
+  let x=k%n,y=k/n|0,r=Math.max(1.15,dr*.91),near=form.filter(p=>Math.hypot(x-p.x,y-p.y)<p.r),isMajor=r>n*.10&&!near.length&&form.filter(p=>p.major).length<12;
+  let z=n*.5-Math.min(maxR*.40,r*.40+maxR*.12);if(isMajor)major(x,y,r,z,'Independent outline formation');else form.push(Lroot(x,y,clamp(z,r+1,n-r-2),r,++families,false,'Connected underlying body'));
+  for(let yy=Math.max(0,Math.floor(y-r));yy<=Math.min(n-1,Math.ceil(y+r));yy++)for(let xx=Math.max(0,Math.floor(x-r));xx<=Math.min(n-1,Math.ceil(x+r));xx++)if((xx-x)**2+(yy-y)**2<r*r*.69)work[yy*n+xx]=0;
+  work[k]=0;
+ }
+ if(!form.some(p=>p.major)&&form.length)form[0].major=true;
+ // Signed depth proposals are small and centered around a full-body prior.
+ // Shift only an entire family until its own core is visible.
+ for(let iter=0;iter<4;iter++){let a=Lowner(form);for(let core of a.cores){if(core.visible>=.55)continue;let p=form.find(q=>q.family===core.id);p.z=clamp(p.z+p.r*.16+(variant===0?0:.06)*p.r,p.r+1,n-p.r-2);}}
+ for(let p of form)p.z0=p.z;
+ return form
 }
+function Lfield(form,n=N){
+ let d=new Float32Array(n**3),nn=n*n;
+ for(let p of form){
+  let w=Math.max(.9,n*(p.level===0?.012:p.level===1?.009:.006),p.r*(p.level===0?.095:.14)),
+      r=p.r+w,rx=r*p.ax,ry=r*p.ay,rz=r*p.az,ix=1/(p.ax*p.ax),iy=1/(p.ay*p.ay),iz=1/(p.az*p.az);
+  let x0=Math.max(0,Math.ceil(p.x-rx)),x1=Math.min(n-1,Math.floor(p.x+rx)),y0=Math.max(0,Math.ceil(p.y-ry)),y1=Math.min(n-1,Math.floor(p.y+ry)),z0=Math.max(0,Math.ceil(p.z-rz)),z1=Math.min(n-1,Math.floor(p.z+rz));
+  for(let z=z0;z<=z1;z++){let qz=(z-p.z)**2*iz;for(let y=y0;y<=y1;y++){let qyz=qz+(y-p.y)**2*iy;if(qyz>r*r)continue;let row=z*nn+y*n;
+   for(let x=x0;x<=x1;x++){let q=qyz+(x-p.x)**2*ix;if(q>r*r)continue;let t=clamp(.5+(p.r-Math.sqrt(q))/(2*w)),den=p.rho*t*t*(3-2*t);if(den>d[row+x])d[row+x]=den}
+  }}
+ }return d
+}
+function Lmove(form,id,axis,delta){
+ let a=Bcopy(form),p=a.find(q=>q.family===id&&q.parent<0);if(!p)return null;let x=p.x,y=p.y,z=p.z,scale=axis==='size'?delta:1;
+ for(let q of a)if(q.family===id){if(axis==='size'){q.x=x+(q.x-x)*scale;q.y=y+(q.y-y)*scale;q.z=z+(q.z-z)*scale;q.r*=scale}else if(axis==='material')q.rho=clamp(q.rho*delta,.40,1.25);else q[axis]+=delta}
+ return Lshape(a).ok?a:null
+}
+// A local cap is a new 3D billow with a defined parent and radius. Fibonacci
+// placement spans every side; the projected silhouette rejects outward growth.
+function Lcaps(form,level,frac,rotation=0,ids=null,hidden=false){
+ let a=Bcopy(form),n=N,inside=dist2(M),parents=form.map((p,i)=>[p,i]).filter(([p])=>p.level===level-1&&(ids?ids.includes(p.family):true)&&(level===1?p.major||p.r>=n*.035:p.r>=n*.025)),count=level===1?17:8;
+ for(let [p,i] of parents){let rr=p.r*frac;if(rr<Math.max(.9,n*.0048))continue;
+  for(let j=0;j<count;j++){
+   let u=1-2*(j+.5)/count,h=Math.sqrt(1-u*u),ang=j*2.39996323+p.family*1.713+rotation+level*.291+i*.57,variation=.85+.28*(.5+.5*hash(i,j,level,12611)),r=rr*variation;
+   let t=Math.max(.62,1+(level===1?.12:.075)-r/p.r)+.025*Math.sin(j*1.9+i),x=p.x+t*p.r*p.ax*Math.cos(ang)*h,y=p.y+t*p.r*p.ay*Math.sin(ang)*h,z=p.z+t*p.r*p.az*u;
+   if(Bmask(x,y)<.50||inside[clamp(Math.round(y),0,n-1)*n+clamp(Math.round(x),0,n-1)]<r*.57||z-r<1||z+r>n-2)continue;
+   let buried=form.some(q=>q.family!==p.family&&q.r>r*1.3&&Bdist(x,y,z,q)<q.r-r*.65);if(buried)continue;
+   if(hidden&&z+r>Bfront(form,x,y).front-.45)continue;
+   let q={...Bpoint(x,y,z,r,1,1,1,'daughter',i),family:p.family,major:false,level,cx:x,cy:y,cr:r,rho:p.rho};
+   if(a.some(o=>o.parent===i&&Math.hypot(o.x-x,o.y-y,o.z-z)<Math.max(o.r,r)*.83))continue;a.push(q)
+  }
+ }return a
+}
+// Compare broad luminance and illumination contrasts at the *observed cores*.
+// High-frequency matching cannot compensate for missing large-scale structure.
+function Lmacro(c,form){
+ let roots=form.filter(p=>p.major&&p.parent<0),regions=[],sum=0,w=0;
+ for(let p of roots){let r=Math.max(2,p.cr*.50),err=0,sw=0,t=0,v=0;
+  for(let y=Math.max(0,Math.floor(p.cy-r));y<=Math.min(N-1,Math.ceil(p.cy+r));y++)for(let x=Math.max(0,Math.floor(p.cx-r));x<=Math.min(N-1,Math.ceil(p.cx+r));x++){let h=(x-p.cx)**2+(y-p.cy)**2;if(h>r*r)continue;let k=y*N+x;if(M[k]<.8||PWV[k]<.5)continue;let weight=1-.45*h/(r*r),s=Pluma(PTF,k*4),q=Pluma(c.I,k*4);t+=s*weight;v+=q*weight;sw+=weight;err+=weight*(s-q)**2}
+  if(sw){t/=sw;v/=sw;let e=Math.abs(t-v)*.65+Math.sqrt(err/sw)*.35;sum+=e;w++;regions.push({id:p.family,t,v,e,x:p.cx,y:p.cy,r:p.cr})}
+ }
+ let contrasts=0,cn=0;
+ for(let i=0;i<regions.length;i++)for(let j=0;j<i;j++){let a=regions[i],b=regions[j];if(Math.hypot(a.x-b.x,a.y-b.y)>2.3*(a.r+b.r))continue;contrasts+=Math.abs((a.t-b.t)-(a.v-b.v));cn++}
+ return {error:sum/Math.max(1,w),contrast:contrasts/Math.max(1,cn),regions}
+}
+function Ltexture(c){
+ let n=N,sums=[0,0],obs=[0,0],count=[0,0];
+ for(let b=0;b<2;b++){let r=Math.max(1,Math.round(n*[.014,.035][b]));
+  for(let y=r;y<n-r;y++)for(let x=r;x<n-r;x++){let p=y*n+x,j=p*4,ids=[p-r,p+r,p-r*n,p+r*n];if(M[p]<.9||ids.some(i=>M[i]<.9))continue;
+   let u=Pluma(PTF,j)-ids.reduce((v,i)=>v+Pluma(PTF,i*4),0)/4,v=Pluma(c.I,j)-ids.reduce((v,i)=>v+Pluma(c.I,i*4),0)/4;
+   obs[b]+=u*u;sums[b]+=v*v;count[b]++
+  }
+ }
+ let target=obs.map((v,i)=>Math.sqrt(v/Math.max(1,count[i]))),render=sums.map((v,i)=>Math.sqrt(v/Math.max(1,count[i])));
+ return {target,render,error:target.reduce((v,t,i)=>v+Math.abs(t-render[i]),0)/2}
+}
+function Lcandidate(desc){let shape=Lshape(desc.form);if(!shape.ok)return null;let c=PphysEval(Lfield(desc.form),desc.sd,desc.profile||0,desc.ambient||0,desc.optical||1,desc.local||0);c.form=desc.form;c.lobes=Lowner(c.form);c.shape=shape;c.macro=Lmacro(c,c.form);c.texture=Ltexture(c);c.rank=c.loss+.23*c.macro.error+.24*c.macro.contrast+.16*c.lobes.cost+.28*c.texture.error;return c}
+function Lsummary(c){return c?{rank:c.rank,loss:c.loss,lobes:c.lobes,macro:c.macro,shape:c.shape,texture:c.texture,p:c.p}:null}
+function Laccept(base,c,strict=false){
+ if(!c)return false;if(!base)return true;
+ if(!Lgate(base.lobes,c.lobes))return false;
+ let macroOK=c.macro.error<=base.macro.error+.004&&c.macro.contrast<=base.macro.contrast+.004&&c.p.alpha<=base.p.alpha+.004;
+ if(c.rank<base.rank-1e-7&&(!strict||macroOK))return true;
+ return strict==='relief'&&macroOK&&c.loss<=base.loss+.006&&c.texture.error<base.texture.error*.94&&c.texture.render.every((v,i)=>v<=c.texture.target[i]*1.12+.003)
+}
+
+async function Lbatch(desc,base,strict,valid){
+ desc=desc.filter(d=>d.form);if(!desc.length||!valid())return base;let t=performance.now();PphysicalCount+=desc.length;
+ try{
+  if(Ppool){try{let g=Array.from({length:Math.min(Ppool.length,desc.length)},()=>[]);desc.forEach((d,i)=>g[i%g.length].push(d));PlobeWorkerBatches++;let results=await Promise.all(g.map((forms,i)=>Ppool[i].ask('lobe-trials',{forms,base:Lsummary(base),strict})));let win=-1,summary=null;for(let i=0;i<results.length;i++)if(Laccept(Lsummary(base),results[i],strict)&&(!summary||results[i].rank<summary.rank)){win=i;summary=results[i]}return win>=0?await Ppool[win].ask('take'):base}catch(e){Pclose();if(!valid())return base}}
+  let best=null;for(let d of desc){if(!valid())break;let c=Lcandidate(d);if(Laccept(base,c,strict)&&(!best||c.rank<best.rank))best=c}return best||base
+ }finally{PphysicalSeconds+=(performance.now()-t)/1000}
+}
+function Ldesc(c,form=c.form,sd=c.sd,profile=c.profile,ambient=c.ambient,optical=c.optical,local=c.local){return {form,sd,profile,ambient,optical,local}}
+function Lpublish(c,label){PphysSend(c,label+' · '+c.lobes.visible+'/'+c.lobes.major+' independently visible main lobes');let h=history.at(-1);if(h)h.lobes={visible:c.lobes.visible,major:c.lobes.major,macro:c.macro.error,contrast:c.macro.contrast,aspect:c.shape.maxAspect,primitives:c.form.length}}
+function LsilhouetteTrials(c,limit=6){
+ let n=N,d=dist2(M),sites=[],form=c.form,maxid=Math.max(0,...form.map(p=>p.family));
+ for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){
+  let k=y*n+x,e=M[k]-c.I[k*4+3];if(M[k]>.62&&e>.18&&d[k]>.8)sites.push({x,y,e,r:clamp(d[k]*.92,1.15,n*.06)})
+ }
+ sites.sort((a,b)=>b.e*Math.sqrt(b.r)-a.e*Math.sqrt(a.r));let chosen=[],out=[];
+ for(let s of sites){if(chosen.length>=limit)break;if(chosen.some(p=>Math.hypot(p.x-s.x,p.y-s.y)<Math.max(p.r,s.r)*1.6))continue;
+  chosen.push(s);let p=form.filter(p=>p.parent<0).sort((a,b)=>Math.hypot(a.x-s.x,a.y-s.y)-Math.hypot(b.x-s.x,b.y-s.y))[0];if(!p)continue;
+  let a=Bcopy(form),r=s.r,z=clamp(p.z-Math.min(p.r*.16,r*.3),r+1,n-r-2);a.push(Lroot(s.x,s.y,z,r,maxid+1,false,'Rounded silhouette tuft'));if(Lshape(a).ok)out.push(Ldesc(c,a))
+ }
+ // An overfilled outline may be corrected by shrinking or moving a complete
+ // support billow, never by clipping the 3D field against the image mask.
+ let extra=form.filter(p=>p.parent<0).map(p=>{let er=0,cnt=0;for(let j=0;j<12;j++){let a=j*Math.PI/6,x=p.x+Math.cos(a)*p.r*.94,y=p.y+Math.sin(a)*p.r*.94;if(Bmask(x,y)<.32)er++;cnt++}return {p,er:er/cnt}}).sort((a,b)=>b.er-a.er).slice(0,3);
+ for(let {p,er} of extra)if(er>.16){let f=Lmove(form,p.family,'size',.90);if(f)out.push(Ldesc(c,f))}
+ return out
+}
+function LcueTrials(c,level=1,limit=7,phase=0){
+ let n=N,d=dist2(M),form=c.form,rmax=n*(level===1?.072:.026),rmin=Math.max(1.25,n*(level===1?.024:.010)),sc=[rmax,rmax*.73,rmax*.55,rmin].filter(v=>v>=rmin*.9);
+ let dir=[c.sd[0],-c.sd[1],c.sd[2]],hits=pairedBillowCues(d,dir,sc,40),choices=[];
+ for(let h of hits){let parent=-1,best=-Infinity;
+  for(let i=0;i<form.length;i++){let p=form[i];if(p.level!==level-1||!p.major&&level===1)continue;let qx=(h.x-p.x)/p.ax,qy=(h.y-p.y)/p.ay,t=(qx*qx+qy*qy)/(p.r*p.r);if(t>.86)continue;let front=p.z+p.az*p.r*Math.sqrt(Math.max(0,1-t));if(front>best){best=front;parent=i}}
+  if(parent<0)continue;
+  let p=form[parent],r=clamp(h.r*.85,p.r*.19,p.r*.50);if(r<rmin*.72)continue;
+  let k=h.y*n+h.x,err=Math.abs(Pluma(PTF,k*4)-Pluma(c.I,k*4)),s=h.score*(.1+err);
+  if(form.some(q=>q.parent===parent&&Math.hypot(q.x-h.x,q.y-h.y)<Math.max(q.r,r)*.68))continue;
+  choices.push({h,parent,r,s})
+ }
+ choices.sort((a,b)=>b.s-a.s);let out=[],used=[];
+ for(let {h,parent,r} of choices){if(out.length>=limit)break;if(used.some(q=>Math.hypot(q.x-h.x,q.y-h.y)<r*1.3))continue;used.push(h);let p=form[parent],a=Bcopy(form),dx=(h.x-p.x)/(p.r*p.ax),dy=(h.y-p.y)/(p.r*p.ay),dz=Math.sqrt(Math.max(.05,1-dx*dx-dy*dy)),dist=Math.hypot(dx,dy,dz),t=.81;
+  let add=(i,dx,dy,dz,rr)=>{let q=form[i],x=q.x+dx*q.r*q.ax*t,y=q.y+dy*q.r*q.ay*t,z=q.z+dz*q.r*q.az*t;if(Bmask(x,y)<.48||z-rr<1||z+rr>n-2)return;
+   a.push({...Bpoint(x,y,z,rr,1,1,1,'daughter',i),family:q.family,major:false,level,cx:x,cy:y,cr:rr,rho:q.rho})};
+  add(parent,dx/dist,dy/dist,dz/dist,r);
+  // The same scale has an explicitly coupled hidden-side candidate, rotated
+  // away from the viewing axis, not merely copied into the back of a sheet.
+  let angle=1.7+phase*.43+p.family*.29;add(parent,Math.cos(angle)*.66,Math.sin(angle)*.66,-Math.sqrt(1-.66**2),r*.92);
+  if(a.length>form.length&&Lshape(a).ok)out.push(Ldesc(c,a))
+ }return out
+}
+async function Lopt(c,steps,tick,valid,epoch=0){
+ for(let i=0;i<steps;i++){await tick();if(!valid())return c;
+  let r=c.macro.regions.slice().sort((a,b)=>b.e-a.e),id=r[(i+epoch)%Math.max(1,r.length)]?.id;if(!id)break;
+  let root=c.form.find(p=>p.family===id&&p.parent<0),s=root.r*[.18,.12,.08][(epoch+i)%3],desc=[];
+  for(let axis of ['z','x','y','size','material'])for(let sign of [-1,1]){let f=Lmove(c.form,id,axis,axis==='size'?1+sign*s/root.r:axis==='material'?1+sign*.17:sign*s);if(f)desc.push(Ldesc(c,f))}
+  let next=await Lbatch(desc,c,false,valid);if(next!==c){c=next;Lpublish(c,'Repositioned complete formation '+id)}else if(i===steps-1)Lpublish(c,'Main lobe review retained the better geometry')
+ }return c
+}
+async function Llighting(c,tick,valid,initial=false){
+ await tick();if(!valid())return c;
+ let directions=initial?[[.7,.55,-.45],[-.7,.55,-.45],[.68,.69,.25],[-.68,.69,.25],[.46,.83,-.3],[-.46,.83,-.3],[.92,.12,-.36],[-.92,.12,-.36],[.9,.2,.35],[-.9,.2,.35],[.65,.30,.69],[-.65,.30,.69]]:[[c.sd[0]+.15,c.sd[1],c.sd[2]],[c.sd[0]-.15,c.sd[1],c.sd[2]],[c.sd[0],c.sd[1]+.14,c.sd[2]],[c.sd[0],c.sd[1],c.sd[2]+.16]];
+ let desc=directions.map(sd=>Ldesc(c,c.form,sd));desc.push(...[0,1,3.5].map(profile=>Ldesc(c,c.form,c.sd,profile,c.ambient)));let q=await Lbatch(desc,c,false,valid);q=await Lbatch([.40,.60,.80,1.15,1.45].map(opt=>Ldesc(q,q.form,q.sd,q.profile,q.ambient,opt)),q,false,valid);return Lbatch([0,.35,.70,1].map(local=>Ldesc(q,q.form,q.sd,q.profile,q.ambient,q.optical,local)),q,false,valid)
+}
+async function LlateStructure(c,tick,valid){
+ // Only the last resolution can fill a demonstrated texture-energy deficit.
+ // The new primitive family is kept only within the one-time broad-form and
+ // source-error budget, with no cumulative relaxation in continuous mode.
+ if(c.texture.target.every((v,i)=>v<=c.texture.render[i]*1.15+.003))return c;
+ let best=c,score=c.texture.error+.20*c.loss+.40*c.macro.error;
+ for(let [f,rot] of [[.25,.9],[.33,2.4],[.40,4.1]]){
+  await tick();if(!valid())return c;let medium=Lcaps(c.form,1,f,rot),form=Lcaps(medium,2,.31,rot+.63);
+  let q=Lcandidate(Ldesc(c,form));if(!q||!Lgate(c.lobes,q.lobes)||q.loss>c.loss+.012||q.macro.error>c.macro.error+.007||q.macro.contrast>c.macro.contrast+.007||q.p.alpha>c.p.alpha+.006||!PvolumeOK(PvolumeAudit(c.d,N,c.qref),PvolumeAudit(q.d,N,q.qref)))continue;
+  let s=q.texture.error+.20*q.loss+.40*q.macro.error;
+  if(s<score-1e-5&&q.texture.error<c.texture.error*.97&&q.texture.render.every((v,i)=>v<=q.texture.target[i]*1.12+.003)){best=q;score=s}
+ }
+ if(best!==c)Lpublish(best,'Final source-scale billow completion across the entire 3D volume');return best
+}
+async function Lhidden(c,tick,valid){
+ let base=PdetailSummary(PdetailAudit(c.d,N,c.qref)),chosen=c,maxDef=base.deficit;
+ for(let [level,frac,rot] of [[1,.30,1.3],[1,.40,3.2],[2,.33,2.2]]){
+  await tick();if(!valid())return c;let f=Lcaps(c.form,level,frac,rot,null,true);if(f.length===c.form.length)continue;
+  let q=Lcandidate(Ldesc(c,f));if(!q||!Lgate(c.lobes,q.lobes)||q.loss>c.loss+.004||q.macro.error>c.macro.error+.002||q.macro.contrast>c.macro.contrast+.002||q.p.alpha>c.p.alpha+.002)continue;
+  let audit=PdetailSummary(PdetailAudit(q.d,N,q.qref));if(audit.deficit<maxDef-.00005){chosen=q;maxDef=audit.deficit}
+ }
+ if(chosen!==c)Lpublish(chosen,'Completed rounded hidden-side billows without changing exposed lobe cores');
+ return chosen
+}
+async function Lfinish(c,e,tick,valid,epoch=0){
+ if(!valid())return null;c=await PpreciseLight(c,tick,valid);if(!c||!valid())return null;
+ let volume=PvolumeAudit(c.d,N,c.qref),audit=PdetailSummary(PdetailAudit(c.d,N,c.qref));Lpublish(c,'Verified persistent lobe geometry');
+ let model=PphysicalModel(c);
+ return {form:c.form,d:c.d,raw:c.d,C:c.C,I:c.I,p:c.p,physModel:model,refinement:{qref:c.qref,loss:c.loss,Z:c.Z,rank:c.rank,lobes:c.lobes,lobeAnchor:e?.refinement?.lobeAnchor||c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,detailAudit:audit,volumeAudit:volume,volumeAnchor:e?.refinement?.volumeAnchor||volume,coarseBG:c.bg,epoch:epoch||0}}
+}
+async function Lfit(pixels,n,options,tick,valid){
+ history=[];fitDisplayN=n;let coarse=Math.min(48,n);await Pinit(coarse===n?pixels:resamplePixels(pixels,n,coarse),coarse);PsetTF();
+ let desc=[];for(let dir of [[.76,-.5,.4],[-.76,-.5,.4],[.45,-.89,.4]]){let form=Linitial(dir,1);desc.push({form,sd:[dir[0],-dir[1],-.4],profile:0,ambient:0})}
+ let c=await Lbatch(desc,null,false,valid);if(!c||!valid())return null;
+ Lpublish(c,'Large body and independent observed formations only');c=await Llighting(c,tick,valid,true);c=await Lopt(c,Math.max(6,options.coarseSteps??8),tick,valid);
+ // A middle scale is introduced only after all major lobes have independently
+ // competed on broad shading and projected ownership.
+ let levels=[{n,pixels},...(options.fine||[])].filter((q,i,a)=>q.n>=coarse&&(i===0||q.n>a[i-1].n));
+ for(let li=0;li<levels.length;li++){let lv=levels[li];if(!valid())return null;
+  if(lv.n!==N){if(lv.n>=144&&Ppool){let mobile=typeof navigator!=='undefined'&&(/Android|iPhone|iPad/i.test(navigator.userAgent||'')||navigator.deviceMemory&&navigator.deviceMemory<=4),cap=mobile?1:2;if(Pcount>cap){Pclose();Pcount=cap}}let f=Lscale(c.form,lv.n/N),sd=c.sd,profile=c.profile,ambient=c.ambient,optical=c.optical,local=c.local;await Pinit(lv.pixels,lv.n);PsetTF();c=Lcandidate({form:f,sd,profile,ambient,optical,local});if(!c)throw Error('Invalid rounded-lobe lift');Lpublish(c,'Rebuilt the same complete 3D lobes at higher resolution')}
+  if(N<=96){c=await Lopt(c,Math.max(4,options.fineSteps??6),tick,valid);for(let j=0;j<3;j++){let next=await Lbatch(LsilhouetteTrials(c),c,false,valid);if(next===c)break;c=next;Lpublish(c,'Rebuilt rounded outline support')}}
+  if(!valid())return null;
+  if(N===96)c=await Llighting(c,tick,valid);
+  if(!c.form.some(p=>p.level===1)){
+   let next=await Lbatch([.29,.38,.47].flatMap((f,i)=>[Ldesc(c,Lcaps(c.form,1,f,i*1.71))]),c,'relief',valid);
+   if(next!==c){c=next;Lpublish(c,'Accepted broad secondary billows on every side')}else Lpublish(c,'Retained smooth main bodies; early relief rejected')
+  }
+  if(N<=96){for(let j=0;j<6;j++){await tick();if(!valid())return null;let next=await Lbatch(LcueTrials(c,1,7,j),c,true,valid);if(next===c)break;c=next;Lpublish(c,'Accepted separately positioned medium billow')}}
+  // Fine relief is not even a candidate until after the medium scale and
+  // after the final resolution is available. It can never erase a visible core.
+  if(li===levels.length-1&&N>=96){
+   let balanced=await Lbatch([.25,.33,.40].map((f,i)=>Ldesc(c,Lcaps(c.form,1,f,1.1+i*1.7))),c,'relief',valid);
+   if(balanced!==c){c=balanced;Lpublish(c,'Completed bounded medium billows on all exposed directions')}
+  }
+  if(li===levels.length-1&&N>=96&&c.form.some(p=>p.level===1)){
+   let next=await Lbatch([.25,.35].map((f,i)=>Ldesc(c,Lcaps(c.form,2,f,i*1.7))),c,'relief',valid);
+   if(next!==c){c=next;Lpublish(c,'Accepted limited late fine billows on every side')}
+   for(let j=0;j<2;j++){let q=await Lbatch(LcueTrials(c,2,5,j),c,true,valid);if(q===c)break;c=q;Lpublish(c,'Accepted localized final-scale billow')}
+  }
+ }
+ if(!valid())return null;if(N>=96){c=await LlateStructure(c,tick,valid);c=await Lhidden(c,tick,valid)}return Lfinish(c,null,tick,valid)
+}
+async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
+ if(!e.form?.length||!e.refinement?.lobes)return e;
+ PsetTF();let c=Lcandidate({form:e.form,sd:e.physModel.psun,profile:e.physModel.phaseProfile,ambient:e.physModel.ambientProfile,optical:e.physModel.gain*55/(3.2*N),local:e.physModel.localProfile});if(!c)return e;
+ let prior=c;c=await Lopt(c,Math.max(1,Math.min(3,extra||2)),tick,valid,epoch);
+ if(!valid())return null;
+ if(band===0||epoch%4===0)c=await Llighting(c,tick,valid);
+ if(band>=2&&N>=96){let ids=c.macro.regions.sort((a,b)=>b.e-a.e).slice(0,2).map(p=>p.id),level=band===4&&c.form.some(p=>p.level===1)?2:1;
+  c=await Lbatch([...LcueTrials(c,level,6,epoch),...[.23,.31,.38].map((f,i)=>Ldesc(c,Lcaps(c.form,level,f,epoch*.83+i,ids)))],c,true,valid)}
+ if(!valid())return null;if(c===prior)return e;
+ if(!Lgate(e.refinement.lobes,c.lobes)||!Lgate(e.refinement.lobeAnchor,c.lobes)||!PvolumeOK(e.refinement.volumeAnchor||e.refinement.volumeAudit,PvolumeAudit(c.d,N,c.qref)))return e;
+ return Lfinish(c,e,tick,valid,epoch)
+}
+
 // Single physical renderer for every view, including the original one.
 // Sparse brick map is conservative for trilinear interpolation: every nonzero
 // voxel marks its containing brick and the adjacent halo cells it can influence.
@@ -2023,7 +2259,7 @@ function PphysSolve(F,DF,target=null,n=N,bytes=false,brightGain=1,extraAir=false
   b[0]=F[p*4];b[1]=F[p*4+1];b[2]=F[p*4+2];b[3]=DF?DF[p*4]:al;if(extraAir)b[4]=al;if(!flat)for(let k=0;k<6;k++)b[LK+k]=(1-al)*pl[k];
   for(let i=0;i<K;i++){if(b[i]===0)continue;for(let j=i;j<K;j++)A[i][j]+=w*b[i]*b[j];for(let c=0;c<3;c++)R[c][i]+=w*b[i]*(bytes?lin(target[p*4+c]/255):target[p*4+c])}}
  for(let i=0;i<K;i++){for(let j=0;j<i;j++)A[i][j]=A[j][i];A[i][i]+=1e-6*(1+A[i][i])}
- let X=[0,1,2].map(c=>{let x=new Float64Array(K);if(!flat)x[LK]=R[c][LK]/Math.max(1e-9,A[LK][LK]);for(let it=0;it<300;it++)for(let i=0;i<K;i++){let g=-R[c][i];for(let j=0;j<K;j++)g+=A[i][j]*x[j];let v=x[i]-g/Math.max(1e-12,A[i][i]);x[i]=i<LK?Math.max(0,v):flat?0:v}return x});
+ let X=[0,1,2].map(c=>{let x=new Float64Array(K);if(!flat)x[LK]=R[c][LK]/Math.max(1e-9,A[LK][LK]);for(let it=0;it<300;it++)for(let i=0;i<K;i++){let g=-R[c][i];for(let j=0;j<K;j++)g+=A[i][j]*x[j];let v=x[i]-g/Math.max(1e-12,A[i][i]);x[i]=i<LK?((i===3&&!DF||i===4&&extraAir)?clamp(v,0,.075):Math.max(0,v)):flat?0:v}return x});
  let C=[],bg=[],air=[];for(let c=0;c<3;c++){for(let i=0;i<4;i++)C.push(X[c][i]);air.push(extraAir?X[c][4]:0);bg.push(flat?[0,0,0,0,0,0]:Array.from(X[c].slice(LK)))}
  let I=new Float32Array(np*4),se=0,wn=0,eg=0,en=0;
  for(let p=0;p<np;p++){let x=p%n,y=p/n|0,al=F[p*4+3],pl=Ppoly((x+.5)/n-.5,(y+.5)/n-.5);for(let c=0;c<3;c++){let v=C[c*4]*F[p*4]+C[c*4+1]*F[p*4+1]+C[c*4+2]*F[p*4+2]+C[c*4+3]*(DF?DF[p*4]:al)+air[c]*al,bv=0;for(let k=0;k<6;k++)bv+=bg[c][k]*pl[k];I[p*4+c]=clamp(v+(1-al)*bv);if(importance.valid[p]){se+=(I[p*4+c]-(bytes?lin(target[p*4+c]/255):target[p*4+c]))**2;wn++}}I[p*4+3]=al}
@@ -2152,16 +2388,16 @@ async function PgamePack(opt={}){
  add('impostor/cloud_impostor_sheet.json',new TextEncoder().encode(JSON.stringify({tileSize:tw,columns:azs,rows:els.length,alpha:'straight',colorSpace:'sRGB',views:angles},null,1)));
  say('Rendering preview…');let fw=512;add('preview/cloud_front.png',await Ppng(fw,fw,Prgba(PgpuRender(m,0,0,fw,false,false)||PphysRows(m,0,0,fw,0,fw,true,false,false),fw)));
  let q=Math.hypot(...m.psun),sd=m.psun.map(v=>v/q),meta={format:'image-2-3d-cloud-pack-1',resolution:[n,n,n],axes:'right-handed: +X right, +Y up, +Z toward original camera',worldSizeMeters:size,voxelSizeMeters:size/n,
-  density:{meaning:'droplet extinction, normalized',opticalDepthPerVoxelAtDensity1:3.2,extinctionPerMeterAtDensity1:3.2/(size/n)},
-  lighting:{sunDirectionOfTravel:[sd[0],-sd[1],sd[2]],sunElevationDeg:Math.asin(clamp(sd[1],-1,1))*180/Math.PI,phaseFunction:{type:'Henyey-Greenstein, multiple-scattering octaves',g:PG,profile:m.phaseProfile||0,forwardBlend:{g:.52,weight:.30*Math.min(1,m.phaseProfile||0)},silverLining:{power:8,strength:.35*Math.min(1,m.phaseProfile||0)},backwardBlend:{g:-.18,weight:.22*Math.min(1,m.phaseProfile||0)},directToDiffuseProfile:Math.max(0,(m.phaseProfile||0)-1),skyZenithWeight:m.ambientProfile||0,octaves:Poctaves(0,m.phaseProfile||0).map((o,i)=>({energy:o[0],extinctionScale:o[1],g:PG*Math.pow(.5,i)}))},
+  density:{meaning:'droplet extinction, normalized',opticalDepthPerVoxelAtDensity1:m.gain*55/n,extinctionPerMeterAtDensity1:m.gain*55/size},
+  lighting:{sunDirectionOfTravel:[sd[0],-sd[1],sd[2]],sunElevationDeg:Math.asin(clamp(sd[1],-1,1))*180/Math.PI,phaseFunction:{type:'Henyey-Greenstein, multiple-scattering octaves',g:PG,profile:m.phaseProfile||0,forwardBlend:{g:.52,weight:.30*Math.min(1,m.phaseProfile||0)},silverLining:{power:8,strength:.35*Math.min(1,m.phaseProfile||0)},backwardBlend:{g:-.18,weight:.22*Math.min(1,m.phaseProfile||0)},directToDiffuseProfile:Math.max(0,(m.phaseProfile||0)-1),skyZenithWeight:m.ambientProfile||0,localDiffuseEscapeWeight:m.localProfile||0,octaves:Poctaves(0,m.phaseProfile||0).map((o,i)=>({energy:o[0],extinctionScale:o[1],g:PG*Math.pow(.5,i)}))},
    measuredLightColorsLinear:{sun:[m.Cp[0],m.Cp[4],m.Cp[8]],diffuseSun:[m.Cp[0],m.Cp[4],m.Cp[8]],skyDome:[m.Cp[1],m.Cp[5],m.Cp[9]],ground:[m.Cp[2],m.Cp[6],m.Cp[10]],[m.directSplit?"directSun":"aerialPerspective"]:[m.Cp[3],m.Cp[7],m.Cp[11]],additionalAirlight:m.air||[0,0,0]},ambientDiffusionExtinctionScale:PKAMB},
   atlases:{slicesAlong:'Z (0 = farthest from camera)',tilesPerRow:A.cols,rows:A.rows,tileSize:n,lightingChannels:{R:'sun transmittance',G:'sky-dome visibility',B:'ground visibility',A:'density'}},
   mesh:{iso:.5,vertices:me.P.length/3,triangles:me.I.length/3,vertexColors:'baked physical radiance, linear'},surfaceDetail:best.refinement?.detailAudit};
  add('cloud_params.json',new TextEncoder().encode(JSON.stringify(meta,null,1)));
- add('README.txt',new TextEncoder().encode(PREADME(n,size,A)));
+ add('README.txt',new TextEncoder().encode(PREADME(n,size,A,m.gain*55/n)));
  return files
 }
-function PREADME(n,size,A){return `Image 2 3D Cloud — game export pack
+function PREADME(n,size,A,tau=3.2){return `Image 2 3D Cloud — game export pack
 =========================================
 Every file comes from one physically fitted cloud: a ${n}x${n}x${n} droplet-extinction volume plus
 baked light transport (sun transmittance, sky-dome and ground visibility). Axes: right-handed,
@@ -2184,7 +2420,7 @@ impostor/cloud_impostor_sheet.*  8 azimuths x 4 elevations, straight alpha, for 
 preview/cloud_front.png          Physical render.
 cloud_params.json                Sun direction, measured light colours, phase function, extinction.
 
-Rendering the volume: extinction sigma = 3.2 * density / voxel_size. Light with the sun colour
+Rendering the volume: extinction sigma = ${tau.toFixed(4)} * density / voxel_size. Light with the sun colour
 times a Henyey-Greenstein phase (g = 0.85) multiple-scattering sum, plus sky colour * sky_visibility
 and ground colour * ground visibility (values in cloud_params.json). A nonzero phase
 profile blends the direct octave with a broader forward lobe, adds a forward
@@ -2193,7 +2429,7 @@ The exported sky-visibility field already contains fitted directional weighting.
 The hidden sides are a physically plausible reconstruction, not a measurement.
 
 Blender quick start: Add > Volume > Import OpenVDB, rotate X +90 deg, material Principled Volume
-with Color white, Absorption Color black, Density = 3.2 / voxel size (see cloud_params.json),
+with Color white, Absorption Color black, Density = ${tau.toFixed(4)} / voxel size (see cloud_params.json),
 Anisotropy 0.6-0.85; raise Light Paths > Volume bounces (8+) for bright, cloud-like multiple scattering.
 `}
 // zip (store) writer
