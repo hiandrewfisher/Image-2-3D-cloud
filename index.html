@@ -1619,8 +1619,8 @@ async function Pcontinuous(tick,valid,options,key){
 // is kept only if more cloud pixels land close to the photo.
 function PphotoClose(m,target){let n=m.n,F=PphysRows(m,0,0,n,0,n,true,true),k=0,c=0,ds=[];
  for(let p=0;p<n*n;p++){let a=target[p*4+3]/255,r=[0,1,2].map(j=>enc(lin(target[p*4+j]/255)*a)),q=[0,1,2].map(j=>enc(F[p*4+j]));if(Math.max(...r,...q)<=8)continue;c++;let d=Math.max(...q.map((v,j)=>Math.abs(v-r[j])));ds.push(d);if(d<=10)k++}ds.sort((a,b)=>a-b);return [k/Math.max(1,c),ds.length?ds[Math.floor(.95*(ds.length-1))]:0]}
-async function PphotoRefine(cur,tick,valid){try{return await PphotoRefine0(cur,tick,valid)}catch(err){return cur}}
-async function PphotoRefine0(cur,tick,valid){
+async function PphotoRefine(cur,tick,valid){try{let c=await PphotoRefine0(cur,tick,valid,'adam');if(!c)return null;return await PphotoRefine0(c,tick,valid,'global')}catch(err){return cur}}
+async function PphotoRefine0(cur,tick,valid,mode){
  const n=N,nn=n*n,len=n*nn,target=PfullAt(n);if(!target||!cur.qref)return cur;
  let m0=PphysicalModel(cur),base=PphotoClose(m0,target),app=m0.app,P=m0.Cp,air=m0.air||[0,0,0],split=m0.directSplit;
  let nd=Float32Array.from(m0.d),gain=m0.gain,mm={qref:1,gain},ds=55/n,K=PKAMB;
@@ -1628,7 +1628,7 @@ async function PphotoRefine0(cur,tick,valid){
  const dP=d=>{let u=(d-.33)/.1;return gain*((u>0&&u<1?.97*6*u*(1-u)/.1:0)+(d<1.5?.03:0))};
  let mA=new Float32Array(len),vA=new Float32Array(len),g=new Float32Array(len),ov=new Float32Array(len),Lv=new Float32Array(len*3),dLt=new Float32Array(len*3),at=new Float32Array(len),AA=new Float32Array(len),kts=1,order=null,T=new Float32Array(n),al=new Float32Array(n),t=0;
  let sd=cur.sd,q=Math.hypot(...sd),ps=sd.map(v=>v/q),oc=Poctaves(ps[2],cur.profile||0),ph4=oc.map(([a,b,h])=>[a*h,b]);
- const rounds=14,steps=3;let lr=.03,bestLoss=Infinity,bestNd=nd.slice();
+ const rounds=14,steps=3;let lr=mode==='global'?.15:.03,bestLoss=Infinity,bestNd=nd.slice();
  for(let r=0;r<rounds;r++){await tick();if(!valid())return null;
   for(let i=0;i<len;i++)ov[i]=nd[i]>0?Pvd(mm,nd[i]):0;
   let F=PphysFields(ov,ps,true),half=new Float32Array(len),sv=new Float32Array(len);
@@ -1658,8 +1658,12 @@ async function PphotoRefine0(cur,tick,valid){
    // shadow adjoint: a voxel's density deepens the sun path of every voxel downstream of it
    for(let k=0;k<len;k++){let i=order[k],z=i/nn|0,y=(i-z*nn)/n|0,x=i-z*nn-y*n,X=x+ps[0],Y=y+ps[1],Z=z+ps[2],down=(X<0||Y<0||Z<0||X>n-1.001||Y>n-1.001||Z>n-1.001)?0:Ptri(AA,n,X,Y,Z);AA[i]=at[i]+down;if(down&&ov[i]>=0){let dd=dP(nd[i]);if(dd)g[i]+=down*kts*ds*dd}}
    
-   if(s===0){if(LOSS<=bestLoss*1.0001){bestLoss=LOSS;bestNd.set(nd)}else{nd.set(bestNd);lr*=.5;mA.fill(0);vA.fill(0);t=0;break}}t++;const b1=.9,b2=.999,c1=1-b1**t,c2=1-b2**t;
-   for(let i=0;i<len;i++){let gi=g[i];if(!gi&&!mA[i])continue;mA[i]=b1*mA[i]+(1-b1)*gi;vA[i]=b2*vA[i]+(1-b2)*gi*gi;let v=nd[i]-lr*(mA[i]/c1)/(Math.sqrt(vA[i]/c2)+1e-8);nd[i]=v<0?0:v>1?1:v}
+   if(s===0){if(LOSS<=bestLoss*1.0001){bestLoss=LOSS;bestNd.set(nd)}else{nd.set(bestNd);lr*=.5;mA.fill(0);vA.fill(0);t=0;break}}t++;
+   if(mode==='global'){// one global step scale: voxels move in proportion to how much they affect the photo
+    let smp=[];for(let i=0;i<len;i+=13)if(g[i])smp.push(Math.abs(g[i]));smp.sort((x,y)=>x-y);let gs=smp.length?smp[Math.floor(smp.length*.99)]:0;
+    if(gs>0)for(let i=0;i<len;i++){let gi=g[i];if(!gi)continue;let st=gi/gs;st=st>1?1:st<-1?-1:st;let v=nd[i]-lr*st;nd[i]=v<0?0:v>1?1:v}}
+   else{const b1=.9,b2=.999,c1=1-b1**t,c2=1-b2**t;
+   for(let i=0;i<len;i++){let gi=g[i];if(!gi&&!mA[i])continue;mA[i]=b1*mA[i]+(1-b1)*gi;vA[i]=b2*vA[i]+(1-b2)*gi*gi;let v=nd[i]-lr*(mA[i]/c1)/(Math.sqrt(vA[i]/c2)+1e-8);nd[i]=v<0?0:v>1?1:v}}
   }
   if(r%3===2)await tick();
  }
