@@ -33,10 +33,19 @@ function field(n,flat=false) {
  const t=performance.now(),startN=32,fine=resamplePixels(px,n,n);
  await Pfit(resamplePixels(px,n,startN),startN,12,false,{fine:[{n,pixels:fine,full}],coarseSteps:2,fineSteps:2,lanes:1});
  assert(best?.physModel,'fit produced no model');
+ assert(best.refinement.shape.ok,'invalid parametric lobe hierarchy');
+ assert(best.refinement.lobes.major>0,'no major lobe detected');
+ assert(best.form.every(p=>p.ax===p.ay&&p.ay===p.az),'an active primitive was stretched');
+ const stretched=Bcopy(best.form);stretched[0].az*=2;assert(!Lshape(stretched).ok,'stretched primitive was accepted');
+ const root=best.form.find(p=>p.major),reshaped=Lmove(best.form,root.family,'z',.1);
+ if(reshaped){for(let i=0;i<best.form.length;i++)if(best.form[i].family===root.family){assert(Math.abs(reshaped[i].z-best.form[i].z-.1)<1e-6);assert.equal(reshaped[i].r,best.form[i].r)}}
+ assert.deepEqual(Lfield(best.form,N),best.d,'density was not rebuilt from persistent billows');
+ const core=best.refinement.lobes,erased={...core,visible:core.visible-1,cores:core.cores.map((q,i)=>i===0?{...q,visible:0}:q)};
+ assert(!Lgate(core,erased),'lost visible main lobe accepted');
  assert(!best.physModel.app&&!best.physModel.tone,'nonphysical fitted appearance must not activate');
  assert(best.refinement.volumeAudit.mass>0,'empty final volume');
  assert(best.refinement.detailAudit.faces.front.samples>0,'front audit missing');
- const before=best.refinement.volumeAudit;
+ const before=best.refinement.volumeAudit,initialLobes=best.refinement.lobes;
  const score=PfullVerify(PphysRows(best.physModel,0,0,n,0,n,true,true),full,best.physModel.bg,n);
  assert(Number.isFinite(score.rgb)&&Number.isFinite(score.alpha),'nonfinite verification');
  for(const [az,el] of [[0,0],[90,0],[180,0],[270,0],[0,90],[0,-90]]){
@@ -46,7 +55,7 @@ function field(n,flat=false) {
  }
  await Pfit(null,N,12,true,{maxEpochs:1,epochSteps:2,lanes:1});
  assert(best?.physModel,'continuous refinement lost model');
- assert(PvolumeOK(before,best.refinement.volumeAudit),'continuous refinement broke volume guard');
+ assert(PvolumeOK(before,best.refinement.volumeAudit),'continuous refinement broke volume guard');assert(Lgate(initialLobes,best.refinement.lobes),'continuous refinement lost ownership');
  const elapsed=(performance.now()-t)/1000;
- console.log(JSON.stringify({status:'passed',seconds:elapsed,sourceRGB:score.rgb,silhouetteRMSE:score.alpha,volume:before,detailDeficit:best.refinement.detailAudit.deficit,continuousEpoch:best.refinement.epoch,sixViews:true},null,2));
+ console.log(JSON.stringify({status:'passed',seconds:elapsed,sourceRGB:score.rgb,silhouetteRMSE:score.alpha,volume:before,detailDeficit:best.refinement.detailAudit.deficit,continuousEpoch:best.refinement.epoch,sixViews:true,lobes:best.refinement.lobes.visible,lobeCount:best.refinement.lobes.major,rigidRebuild:true},null,2));
 })().catch(e=>{console.error(e);process.exitCode=1});
