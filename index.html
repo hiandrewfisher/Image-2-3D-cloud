@@ -1721,9 +1721,11 @@ function PdetailFor(e){
  PboundsCache.delete(e);
  return e.det={T:PdetailTile(),S:A,freq,wt:wts.map(v=>v/ws),A:3.0,c:0.72,sh:18,ao:0.9,h:0.5*cells[2]*n,b0:0.2,b1:1.0,bw:0.25,s0:0,s1:0}
 }
+// 3D views use exactly the photo panel's framing, so the front view matches it.
+function PviewK(e){return 1}
 function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
  const basis=asFloat==="basis";
- const n=e.n,nn=n*n,center=(n-1)/2,scale=fitFrame?n/w:n*1.45/w,dz=.4,ds=55/n*dz,P=e.Cp,air=e.air||[0,0,0],A=az*Math.PI/180,V=el*Math.PI/180,
+ const n=e.n,nn=n*n,center=(n-1)/2,scale=fitFrame?n/w:n*PviewK(e)/w,dz=.4,ds=55/n*dz,P=e.Cp,air=e.air||[0,0,0],A=az*Math.PI/180,V=el*Math.PI/180,
  f=[Math.sin(A)*Math.cos(V),-Math.sin(V),Math.cos(A)*Math.cos(V)],r=[Math.cos(A),0,-Math.sin(A)],u=[Math.sin(A)*Math.sin(V),Math.cos(V),Math.cos(A)*Math.sin(V)],
  ps=e.psun,sq=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/sq,e.phaseProfile||0),m={qref:1,gain:e.gain},out=asFloat?new Float32Array((y1-y0)*w*(basis?5:4)):new Uint8ClampedArray((y1-y0)*w*4),bounds=Pbounds(e),D=e.d,TS=e.ts,SV=e.sv||e.tu,TD=e.td;
  const phase=oc.map(([a,b,h])=>[a*h,b]),[p0,p1,p2,p3]=phase,inv=f.map(v=>1/v);const tsx=-ps[0]/sq,tsy=-ps[1]/sq,tsz=-ps[2]/sq;
@@ -1854,7 +1856,7 @@ function PgpuDraw(g,az,el,w,fitFrame,geometry){
  let {gl,loc,e}=g;if(gl.isContextLost())throw Error('GPU context lost');
  if(g.w!==w){gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,g.outtex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,w,w,0,gl.RGBA,gl.FLOAT,null);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,g.outtex,0);if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('GPU framebuffer unavailable');g.w=w}
  let A=az*Math.PI/180,V=el*Math.PI/180,ca=Math.cos(A),sa=Math.sin(A),cv=Math.cos(V),sv=Math.sin(V),f=[sa*cv,-sv,ca*cv],r=[ca,0,-sa],u=[sa*sv,cv,ca*sv],ps=e.psun,q=Math.hypot(...ps),oc=Poctaves((ps[0]*f[0]+ps[1]*f[1]+ps[2]*f[2])/q,e.phaseProfile||0);
- gl.uniform1f(loc.w,w);gl.uniform1f(loc.scale,(fitFrame?1:1.45)*e.n/w);gl.uniform3fv(loc.f,f);gl.uniform3fv(loc.r,r);gl.uniform3fv(loc.u,u);gl.uniform4fv(loc.phase,oc.map(([a,b,h])=>a*h));gl.uniform4fv(loc.atten,oc.map(o=>o[1]));gl.uniform1i(loc.shape,+!!geometry);gl.viewport(0,0,w,w);gl.drawArrays(gl.TRIANGLES,0,3);
+ gl.uniform1f(loc.w,w);gl.uniform1f(loc.scale,(fitFrame?1:PviewK(e))*e.n/w);gl.uniform3fv(loc.f,f);gl.uniform3fv(loc.r,r);gl.uniform3fv(loc.u,u);gl.uniform4fv(loc.phase,oc.map(([a,b,h])=>a*h));gl.uniform4fv(loc.atten,oc.map(o=>o[1]));gl.uniform1i(loc.shape,+!!geometry);gl.viewport(0,0,w,w);gl.drawArrays(gl.TRIANGLES,0,3);
  let out=new Float32Array(w*w*4);gl.readPixels(0,0,w,w,gl.RGBA,gl.FLOAT,out);if(gl.getError()!==gl.NO_ERROR)throw Error('GPU readback failed');return out;
 }
 function PgpuRender(e,az,el,w,fitFrame=false,geometry=false){
@@ -2238,7 +2240,7 @@ function requestSnapshot(scroll=false){if(!hasPreview&&phase!=='fit')return;if(s
 function finishSnapshot(){snapshotFlight=0;if(snapshotQueued){snapshotQueued=false;requestSnapshot()}}
 $('viewnow').onclick=()=>requestSnapshot(true);
 function renderView(){if(viewRAF)return;viewRAF=requestAnimationFrame(()=>{viewRAF=0;renderViewNow()})}
-function renderViewNow(){if(!viewerReady)return;if(viewInFlight){viewPending=true;return}viewInFlight=true;let t=++token;$('viewstatus').textContent=`${snapshotLabel} · rendering ${az.toFixed(0)}°, ${el.toFixed(0)}°…`;viewer.postMessage({type:'view',az,el,w:drag?144:360,geometry:$('geo').value==='geometry',physicalOnly:$('geo').value==='physical',token:t,request:viewerRequest,run:fitRun})}
+function renderViewNow(){if(!viewerReady)return;if(viewInFlight){viewPending=true;return}viewInFlight=true;let t=++token;$('viewstatus').textContent=`${snapshotLabel} · rendering ${az.toFixed(0)}°, ${el.toFixed(0)}°…`;let vw=Math.min(1024,Math.max(180,Math.round(($('orbit').clientWidth||360)*(window.devicePixelRatio||1))));viewer.postMessage({type:'view',az,el,w:drag?Math.max(144,Math.round(vw*.4)):vw,geometry:$('geo').value==='geometry',physicalOnly:$('geo').value==='physical',token:t,request:viewerRequest,run:fitRun})}
 viewer.onmessage=ev=>{let m=ev.data;if(m.type==='snapshotReady'){if(m.run!==fitRun||m.request!==snapshotFlight)return;viewerReady=true;viewerRequest=m.request;snapshotLabel=`${m.n}³ · ${m.complete?'completed snapshot':'in-progress snapshot'}`;auditing=false;$('auditGrid').replaceChildren();setBusy(busy);renderView();finishSnapshot();return}if(m.type==='snapshotError'){if(m.run===fitRun&&m.request===snapshotFlight){$('viewstatus').textContent=m.error;finishSnapshot()}return}if(m.type==='error'){viewInFlight=viewPending=auditing=false;$('viewstatus').textContent=m.error;setBusy(busy);return}if(m.type==='view'){viewInFlight=false;if(m.pixels&&m.run===fitRun&&m.request===viewerRequest&&m.token===token&&!viewPending&&viewerReady){put($('orbit'),m.pixels,m.w);$('viewstatus').textContent=`${snapshotLabel} · ${az.toFixed(0)}°, ${el.toFixed(0)}° · drag to rotate`}if(viewPending){viewPending=false;renderView()}return}if(m.run!==fitRun||m.request!==viewerRequest)return;if(m.type==='audit'){let box=document.createElement('div'),l=document.createElement('small'),c=document.createElement('canvas');l.textContent=`${m.az}° / ${m.el}°`;box.append(l,c);$('auditGrid').append(box);put(c,m.pixels,m.w);$('viewstatus').textContent=`${snapshotLabel} · audit ${m.i+1}/30`}else if(m.type==='auditDone'){auditing=false;setBusy(busy);$('viewstatus').textContent='30-angle audit complete'}};
 viewer.onerror=e=>{viewInFlight=viewPending=auditing=false;$('viewstatus').textContent=e.message;setBusy(busy)};
 function encodeBytes(a){let parts=[];for(let i=0;i<a.length;i+=32768)parts.push(String.fromCharCode(...a.subarray(i,i+32768)));return btoa(parts.join(''))}
