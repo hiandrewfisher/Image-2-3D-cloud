@@ -605,6 +605,7 @@ async function Phandle(a){
   PlaneWinner=best;return {value:best?{loss:rank,index:chosen}:null}
  }
  if(a.Pjob==='lobe-trials'){let chosen=null;PlaneWinner=null;for(let d of a.forms){let c=Lcandidate(d);if(Laccept(a.base,c,a.strict)&&(!chosen||c.rank<chosen.rank)){chosen=Lsummary(c);PlaneWinner=c}}return {value:PlaneWinner?Lsummary(PlaneWinner):null}}
+ if(a.Pjob==='subdivision-trials'){let best=null;PlaneWinner=null;for(let d of a.forms){let q=Rtrial(d,a.base,a.cur,a.b,a.anchor,a.continuing);if(q&&(!best||q.score<best.score)){best={score:q.score};PlaneWinner=q.candidate}}return {value:best}}
  if(a.Pjob==='take'){let e=PlaneWinner;PlaneWinner=null;PfieldKey='';PfieldValue=PgeomOwner=PgeomLight=null;return {value:e,transfer:Ptransfer(e)};}
  if(a.Pjob==='render-init'){PlaneRender=a.model;PlaneMap=a.map||null;return {value:true}}
  if(a.Pjob==='photo'){PlanePhoto=a.pixels;return {value:true}}
@@ -648,7 +649,7 @@ async function Popt(e,steps,tick,valid){
  }return e
 }
 
-const PCACHE='persistent-lobe-v10-2026-12-20';let PresidentFit=null;
+const PCACHE='adaptive-subdivision-v11-2026-12-20';let PresidentFit=null;
 async function PcacheKey(pixels,n,options,version=PCACHE){
  if(!globalThis.crypto?.subtle)return null;
  let blobs=[new TextEncoder().encode(JSON.stringify([version,n,PTRANS,options.coarseSteps,options.fineSteps,options.shellSteps,options.lanes])),pixels,PFULL.get(n)||pixels];
@@ -688,7 +689,7 @@ async function Pfit(pixels,n,rounds,refine,options={}){
  if((completed&&valid()||stopped&&refine)&&best?.physModel){
   if(key&&!cacheHit){PresidentFit={key,value:{best,history}};void Pcache(key,PresidentFit.value)}
   Ppublish({model:best.physModel},stopped?'Last verified best':'Latest completed fit',true);
-  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,lobeWorkerBatches:PlobeWorkerBatches,epoch:best.refinement?.epoch||0,lobes:best.refinement?.lobes,shape:best.refinement?.shape,macro:best.refinement?.macro,detailAudit:best.refinement?.detailAudit,volumeAudit:best.refinement?.volumeAudit}})
+  postMessage({type:'done',history,n:N,metrics:history.at(-1),physical:true,continuous:refine,stopped,performance:{candidateCount:PcandidateCount,candidateSeconds:PcandidateSeconds,lanes:Pcount,guide:PguideUsed,cacheHit,baseBytes:PbaseCopies,physicalCandidates:PphysicalCount,physicalSeconds:PphysicalSeconds,lobeWorkerBatches:PlobeWorkerBatches,epoch:best.refinement?.epoch||0,lobes:best.refinement?.lobes,shape:best.refinement?.shape,macro:best.refinement?.macro,subdivision:best.refinement?.subdivision,subdivisionPass:best.refinement?.subdivisionPass,detailAudit:best.refinement?.detailAudit,volumeAudit:best.refinement?.volumeAudit}})
  }else if(stopped)postMessage({type:'stopped'})
 }
 }
@@ -1600,7 +1601,7 @@ async function Pcontinuous(tick,valid,options,key){
  // Never trade a lower-resolution objective improvement for a worse verified image.
  while(valid()&&epochs<(options.maxEpochs??Infinity)){
   if(score.stats?.peak<=1&&score.within1Fraction>=.999999&&score.alpha<.005&&(best.refinement?.detailAudit?.deficit??Infinity)<.0001){PphysSend({I:best.I,p:best.p,loss:best.refinement?.loss??best.p.rgb},'Converged: every valid source pixel within one level');break}
-  epoch++;epochs++;let band=choose(),before=score.focus.objective,began=performance.now(),committed=false;
+  epoch++;epochs++;let band=choose(),before=score.focus.objective,beforeSubdivision=best.refinement?.subdivision,began=performance.now(),committed=false;
   // Do not keep a separate render-worker pool while exploring candidate geometry.
   PdropRender();
   let candidate=await Prefine(best,null,tick,valid,options.epochSteps??6,epoch,band);
@@ -1618,10 +1619,12 @@ async function Pcontinuous(tick,valid,options,key){
    // If relief is missing, permit a small, explicitly bounded one-time completion
    // tradeoff; do not let ongoing epochs accumulate photo error.
    if(Lgate(best.refinement.lobes,candidate.refinement.lobes)&&volumeOK&&verified.alpha<=score.alpha+.002&&newDetail&&(!oldDetail||newDetail.deficit<oldDetail.deficit*.85-1e-6)&&verified.rgb<=photoFloor+Math.max(.0006,photoFloor*.012)&&verified.focus.objective<=score.focus.objective+.0003)good=true;
+   let oldSub=best.refinement?.subdivision,newSub=candidate.refinement?.subdivision;
+   if(oldSub&&newSub&&Lgate(best.refinement.lobes,candidate.refinement.lobes)&&volumeOK&&verified.alpha<=score.alpha+.0015&&verified.rgb<=photoFloor+Math.max(.0007,photoFloor*.012)&&verified.focus.objective<=score.focus.objective+.0005&&newSub.signed<=oldSub.signed+.0005&&newSub.energy<=oldSub.energy+.0005&&(newSub.coverage<oldSub.coverage-.001||newSub.energy<oldSub.energy*.97))good=true;
    if(good){best=candidate;score=verified;photoFloor=Math.min(photoFloor,score.rgb);held=0;committed=true}
    else{held++;PdropRender()}
   }else held++;
-  stats[band][0]++;stats[band][1]+=Math.max(0,before-score.focus.objective)/Math.max(.001,(performance.now()-began)/1000);best.refinement={...best.refinement,epoch,detailPhotoFloor:photoFloor,schedule:stats.map(x=>x.slice())};
+  stats[band][0]++;let afterSubdivision=best.refinement?.subdivision,detailGain=beforeSubdivision&&afterSubdivision?Math.max(0,beforeSubdivision.energy-afterSubdivision.energy)*.35+Math.max(0,beforeSubdivision.coverage-afterSubdivision.coverage)*.06:0;stats[band][1]+=(Math.max(0,before-score.focus.objective)+detailGain)/Math.max(.001,(performance.now()-began)/1000);best.refinement={...best.refinement,epoch,detailPhotoFloor:photoFloor,schedule:stats.map(x=>x.slice())};
   PphysSend({I:best.I,p:best.p,loss:best.refinement?.loss??best.p.rgb},'Continuous epoch '+epoch+' · scale '+(band+1)+'/5 · '+(held?'retained best, trying another scale':'verified improvement')+' · verified error '+(score.rgb*100).toFixed(4)+'% · '+(score.within1Fraction*100).toFixed(2)+'% within 1 level · highlight deficit '+(100*score.focus.highlight).toFixed(2)+'%');
   if(key&&(committed||epoch%5===0)){PresidentFit={key,value:{best,history}};await Pcache(key,PresidentFit.value)}
   await tick()
@@ -1859,6 +1862,295 @@ async function Llighting(c,tick,valid,initial=false){
  let directions=initial?[[.7,.55,-.45],[-.7,.55,-.45],[.68,.69,.25],[-.68,.69,.25],[.46,.83,-.3],[-.46,.83,-.3],[.92,.12,-.36],[-.92,.12,-.36],[.9,.2,.35],[-.9,.2,.35],[.65,.30,.69],[-.65,.30,.69]]:[[c.sd[0]+.15,c.sd[1],c.sd[2]],[c.sd[0]-.15,c.sd[1],c.sd[2]],[c.sd[0],c.sd[1]+.14,c.sd[2]],[c.sd[0],c.sd[1],c.sd[2]+.16]];
  let desc=directions.map(sd=>Ldesc(c,c.form,sd));desc.push(...[0,1,3.5].map(profile=>Ldesc(c,c.form,c.sd,profile,c.ambient)));let q=await Lbatch(desc,c,false,valid);q=await Lbatch([.40,.60,.80,1.15,1.45].map(opt=>Ldesc(q,q.form,q.sd,q.profile,q.ambient,opt)),q,false,valid);return Lbatch([0,.35,.70,1].map(local=>Ldesc(q,q.form,q.sd,q.profile,q.ambient,q.optical,local)),q,false,valid)
 }
+// Adaptive recursive detail. A surface atlas enumerates the actual exposed
+// 3D billows from every orthogonal view. Subdivision creates a smaller
+// attached rounded volume, never a displaced/resampled density column.
+const Rscales=[.065,.034,.018,.010,.0057],Rtiles=8,RfaceNames=['left','right','top','bottom','rear','front'];
+function Rradius(n,b){return n*Rscales[b]}
+function Ractive(n,b){return Rradius(n,b)>=1.03}
+function Ratlas(form,n=N){
+ const depth=Array.from({length:6},(_,k)=>new Float32Array(n*n).fill(k%2?-Infinity:Infinity)),
+       owner=Array.from({length:6},()=>new Int32Array(n*n).fill(-1));
+ for(let j=0;j<form.length;j++){
+  const p=form[j],v=[p.x,p.y,p.z],ra=[p.r*p.ax,p.r*p.ay,p.r*p.az];
+  // Planes: X -> (Z,Y), Y -> (X,Z), Z -> (X,Y). Both directions
+  // are computed with the same analytic intersection.
+  for(let axis=0;axis<3;axis++){
+   const a=[2,0,0][axis],b=[1,2,1][axis],mi=axis*2,ma=mi+1,
+         u0=Math.max(0,Math.ceil(v[a]-ra[a])),u1=Math.min(n-1,Math.floor(v[a]+ra[a])),
+         v0=Math.max(0,Math.ceil(v[b]-ra[b])),v1=Math.min(n-1,Math.floor(v[b]+ra[b]));
+   for(let y=v0;y<=v1;y++){let q=((y-v[b])/ra[b])**2;
+    for(let x=u0;x<=u1;x++){let s=1-q-((x-v[a])/ra[a])**2;if(s<=0)continue;
+     let k=y*n+x,h=Math.sqrt(s)*ra[axis],lo=v[axis]-h,hi=v[axis]+h;
+     if(lo<depth[mi][k]){depth[mi][k]=lo;owner[mi][k]=j}
+     if(hi>depth[ma][k]){depth[ma][k]=hi;owner[ma][k]=j}
+    }
+   }
+  }
+ }
+ return {depth,owner,n}
+}
+function Rpoint(face,x,y,z){return face<2?[z,y,x]:face<4?[x,z,y]:[x,y,z]}
+function Rplane(face,X,Y,Z){return face<2?[Z,Y,X]:face<4?[X,Z,Y]:[X,Y,Z]}
+function Rtile(x,y,n){return Math.min(Rtiles-1,Math.floor(y*Rtiles/n))*Rtiles+Math.min(Rtiles-1,Math.floor(x*Rtiles/n))}
+const RstatsCache=new WeakMap();
+function Rphoto(c,atlas){
+ // Local band responses are signed differences of luminance; energy measures
+ // missing/excess texture, signed residual measures misplaced texture.
+ // No projected values are ever written into the condensate field.
+ const n=N,np=n*n,TN=Rtiles*Rtiles,source=new Float32Array(np),render=new Float32Array(np),family=new Map();
+ for(let i=0;i<np;i++){source[i]=Pluma(PTF,4*i);render[i]=Pluma(c.I,4*i)}
+ let bands=[],e=0,s=0,used=0;
+ const newStats=()=>({t:0,r:0,d:0,count:0});
+ function finish(v){return {target:Math.sqrt(v.t/Math.max(1,v.count)),render:Math.sqrt(v.r/Math.max(1,v.count)),signed:Math.sqrt(v.d/Math.max(1,v.count)),count:v.count}}
+ for(let b=0;b<Rscales.length;b++){
+  let rad=Math.max(1,Math.round(Rradius(n,b)*.60)),tiles=Array.from({length:TN},newStats),ful=newStats(),byFamily=new Map(),resid=new Float32Array(np);
+  for(let y=rad;y<n-rad;y++)for(let x=rad;x<n-rad;x++){
+   let p=y*n+x,id=atlas.owner[5][p],a=p-rad,d=p+rad,h=p-rad*n,j=p+rad*n;
+   if(M[p]<.87||M[a]<.87||M[d]<.87||M[h]<.87||M[j]<.87)continue;
+   let t=source[p]-(source[a]+source[d]+source[h]+source[j])*.25,
+       v=render[p]-(render[a]+render[d]+render[h]+render[j])*.25,
+       delta=t-v,local=tiles[Rtile(x,y,n)];resid[p]=delta;
+   let f=id>=0?c.form[id].family:null;if(f!=null&&!byFamily.has(f))byFamily.set(f,newStats());
+   for(let q of [local,ful,f!=null?byFamily.get(f):null])if(q){q.t+=t*t;q.r+=v*v;q.d+=delta*delta;q.count++}
+  }
+  let globals=finish(ful),loc=tiles.map(finish),fams=new Map([...byFamily].map(([id,q])=>[id,finish(q)]));
+  let energy=0,signed=0,w=0;
+  for(let q of loc){if(q.count<4)continue;let weight=Math.sqrt(q.count);energy+=weight*(Math.max(0,q.target-q.render)+1.35*Math.max(0,q.render-q.target));signed+=weight*q.signed;w+=weight}
+  let u={b,rad,global:globals,tiles:loc,families:fams,resid,energy:energy/Math.max(1,w),signed:signed/Math.max(1,w)};
+  bands.push(u);if(Ractive(n,b)){e+=u.energy;s+=u.signed;used++}
+ }
+ return {bands,energy:e/Math.max(1,used),signed:s/Math.max(1,used)}
+}
+function Rgoal(q,global,b){
+ // This is an inferred texture-area prior, not a measured rear photograph.
+ // Flat regions receive little subdivision. Rough families receive more.
+ let t=q?.count>=7?q.target:global.target,reference=[.095,.077,.057,.040,.026][b];
+ return clamp(.10+1.40*t/reference,.10,.84)*clamp(t/.006,0,1)
+}
+function Rmeasure(c,force=false){
+ let old=RstatsCache.get(c);if(old&&!force)return old;
+ const n=N,TN=Rtiles*Rtiles,atlas=Ratlas(c.form,n),photo=Rphoto(c,atlas),faces=[],bands=[];
+ for(let b=0;b<Rscales.length;b++){
+  const rad=Rradius(n,b),p=photo.bands[b],band=[];
+  for(let f=0;f<6;f++){
+   let cnt=new Float32Array(TN),cov=new Float32Array(TN),target=new Float32Array(TN),own=atlas.owner[f],total=0,covered=0,need=0;
+   for(let y=0;y<n;y++)for(let x=0;x<n;x++){let k=y*n+x,i=own[k];if(i<0)continue;
+    let q=c.form[i],j=Rtile(x,y,n),g=Rgoal(f===5?p.tiles[j]:p.families.get(q.family),p.global,b),
+        // An exposed ray counts at this scale if its actual intersection is
+        // already on a suitably sized formation, no matter which camera.
+        h=clamp((rad*1.65-q.r)/Math.max(rad*.60,1),0,1);
+    cnt[j]++;cov[j]+=h;target[j]+=g;total++;covered+=h;
+   }
+   let tiles=Array.from({length:TN},(_,j)=>({samples:cnt[j],coverage:cov[j]/Math.max(1,cnt[j]),target:target[j]/Math.max(1,cnt[j])}));
+   let dh=atlas.depth[f],rk=Math.max(1,Math.round(rad*.55)),ss=0,sc=0;
+   for(let y=rk;y<n-rk;y+=Math.max(1,rk>>1))for(let x=rk;x<n-rk;x+=Math.max(1,rk>>1)){let k=y*n+x,center=dh[k],near=[dh[k-rk],dh[k+rk],dh[k-rk*n],dh[k+rk*n]];if(!Number.isFinite(center)||near.some(v=>!Number.isFinite(v)||Math.abs(v-center)>3*rk))continue;let t=Math.sqrt(((near[0]+near[1]-2*center)**2+(near[2]+near[3]-2*center)**2)/8)/rk;ss+=Math.min(1.1,t)**2;sc++}
+   let roughness=Math.sqrt(ss/Math.max(1,sc));
+   let w=0,deficit=0,overshoot=0;
+   for(let q of tiles)if(q.samples>=4){let k=Math.sqrt(q.samples);deficit+=k*Math.max(0,q.target-q.coverage);overshoot+=k*Math.max(0,q.coverage-q.target-.25);w+=k}
+   band.push({face:RfaceNames[f],coverage:covered/Math.max(1,total),deficit:deficit/Math.max(1,w),overshoot:overshoot/Math.max(1,w),samples:total,tiles,roughness})
+  }
+  // Match the observed front's actual surface statistics as a prior for
+  // unobserved sides. A smooth front cannot force random micro-roughness.
+  let ref=band[5].roughness;for(let f=0;f<6;f++){let q=band[f];q.parity=Math.max(0,ref*.83-q.roughness);q.excess=Math.max(0,q.roughness-ref*1.33-.045)}
+  bands.push(band)
+ }
+ let coverage=0,coverageWorst=0,total=0;
+ for(let b=0;b<Rscales.length;b++)if(Ractive(n,b)){
+  // Count every direction equally; a huge front silhouette cannot conceal a
+  // coarse or missing rear patch.
+  for(let f=0;f<6;f++){let v=bands[b][f];if(v.samples){coverage+=v.deficit+.55*v.parity+.45*v.excess;coverageWorst=Math.max(coverageWorst,v.deficit+.55*v.parity+.45*v.excess);total++}}
+ }
+ let levels=Array(7).fill(0),faceDepth=Array.from({length:6},()=>Array(7).fill(0));
+ for(let p of c.form)levels[Math.min(6,p.level)]++;
+ for(let f=0;f<6;f++)for(let id of atlas.owner[f])if(id>=0)faceDepth[f][Math.min(6,c.form[id].level)]++;
+ coverage/=Math.max(1,total);
+ let stats={atlas,photo,bands,coverage,coverageWorst,levels,faceDepth,energy:photo.energy,signed:photo.signed};
+ RstatsCache.set(c,stats);return stats
+}
+function Rsummary(c){
+ let r=Rmeasure(c);return {energy:r.energy,signed:r.signed,coverage:r.coverage,coverageWorst:r.coverageWorst,levels:r.levels.slice(),faces:Object.fromEntries(RfaceNames.map((v,f)=>[v,{depth:r.faceDepth[f].slice(),bands:r.bands.map(b=>({coverage:b[f].coverage,deficit:b[f].deficit,roughness:b[f].roughness,parity:b[f].parity,excess:b[f].excess,samples:b[f].samples}))}])),photoBands:r.photo.bands.map(b=>({radius:b.rad,target:b.global.target,render:b.global.render,energy:b.energy,signed:b.signed}))}
+}
+function Rchildren(form){let a=Array.from({length:form.length},()=>[]);for(let i=0;i<form.length;i++)if(form[i].parent>=0)a[form[i].parent].push(i);return a}
+function RcandidatePatches(c,b,phase,mode='balanced'){
+ const n=N,rad=Rradius(n,b),r=Rmeasure(c),a=r.atlas,inside=dist2(M),children=Rchildren(c.form),faces=Array.from({length:6},()=>[]);
+ if(!Ractive(n,b))return faces;
+ // Samples are taken on exposed, not buried, surfaces. Offset the sampling
+ // lattice each epoch so no surface patch gets permanently overlooked.
+ const step=Math.max(1,Math.floor(rad*1.22)),offset=Math.floor((phase*11+b*3)%step),minR=1.03;
+ for(let f=0;f<6;f++){
+  let ids=a.owner[f],depth=a.depth[f],bnd=r.bands[b][f],phot=r.photo.bands[b];
+  for(let y=offset;y<n;y+=step)for(let x=(offset+f*3)%step;x<n;x+=step){
+   const k=y*n+x,i=ids[k];if(i<0)continue;
+   let p=c.form[i];if(p.level>=6||p.r<Math.max(rad*1.53,minR*2.2)||p.r>rad*5.8)continue;
+   // A daughter belongs to this particular exposed portion of its parent,
+   // with a scale close to the band being repaired.
+   let [sx,sy,sz]=Rpoint(f,x,y,depth[k]),dx=(sx-p.x)/p.ax,dy=(sy-p.y)/p.ay,dz=(sz-p.z)/p.az,h=Math.hypot(dx,dy,dz);
+   if(h<.001)continue;dx/=h;dy/=h;dz/=h;
+   // Skip nearly tangential samples; another orthogonal map sees them better.
+   let normal=Math.abs([dx,dy,dz][f>>1]);if(normal<.42)continue;
+   let noise=.83+.34*(.5+.5*hash(i,x+f*n,y,30131+b*173+phase*7)),frac=mode==='broad'?.55:mode==='fine'?.30:.44,
+       rr=clamp(rad*noise,p.r*.20,p.r*frac);
+   if(rr<minR||rr<rad*.59||rr>rad*1.40)continue;
+   let local=bnd.tiles[Rtile(x,y,n)],frontIndex=clamp(Math.round(sy),0,n-1)*n+clamp(Math.round(sx),0,n-1),
+       visible=f===5||sz>=a.depth[5][frontIndex]-Math.max(1,rr*.7),
+       source=visible?phot.tiles[Rtile(sx,sy,n)]:phot.families.get(p.family)||phot.global;
+   if(mode==='hidden'&&visible)continue;
+   let under=source.target-source.render,need=local.target-local.coverage;
+   if(visible&&source.count>=4&&under<-.003&&mode!=='broad')continue;
+   if(!visible&&need<-.08)continue;
+   let raw=visible?Math.abs(phot.resid[frontIndex]):0;
+   let priority=(Math.max(0,need)+.035)*(1+Math.max(0,under)*17+raw*6)*normal;
+   if(visible)priority+=Math.max(0,under)*3+raw*.25;
+   // Low relief, varied spheres. Larger radii at early bands; finer caps
+   // protrude only a fraction of their own radius, precluding needle texture.
+   let prominence=(mode==='broad'?.68:mode==='fine'?.29:.49)*(.88+.24*noise),
+       t=clamp(1-rr/p.r*(1-prominence),.54,1.015),
+       X=p.x+t*p.r*p.ax*dx,Y=p.y+t*p.r*p.ay*dy,Z=p.z+t*p.r*p.az*dz;
+   if(X<0||X>=n||Y<0||Y>=n||Z-rr<.1||Z+rr>n-1.1||Bmask(X,Y)<.46)continue;
+   if(inside[clamp(Math.round(Y),0,n-1)*n+clamp(Math.round(X),0,n-1)]<rr*.42)continue;
+   if(mode==='hidden'){let visibleTip=false;for(let [ox,oy] of [[0,0],[.45,0],[-.45,0],[0,.45],[0,-.45]]){let xx=Math.round(X+ox*rr),yy=Math.round(Y+oy*rr);if(xx<0||xx>=n||yy<0||yy>=n||Z+rr*Math.sqrt(1-ox*ox-oy*oy)>a.depth[5][yy*n+xx]-.22){visibleTip=true;break}}if(visibleTip)continue}
+
+   // A new tip must extend from the real surface into the selected region.
+   let tip=[X+dx*rr,Y+dy*rr,Z+dz*rr],plane=Rplane(f,...tip),u=Math.round(plane[0]),v=Math.round(plane[1]);
+   if(u<0||u>=n||v<0||v>=n)continue;
+   let d0=depth[v*n+u],dir=f%2?1:-1;if((plane[2]-d0)*dir<rr*.06)continue;
+   let existing=children[i];if(existing.some(j=>{let q=c.form[j];return Math.hypot(q.x-X,q.y-Y,q.z-Z)<Math.max(q.r,rr)*.86}))continue;
+   faces[f].push({parent:i,x:X,y:Y,z:Z,r:rr,priority,visible,face:f})
+  }
+  faces[f].sort((a,b)=>b.priority-a.priority)
+ }
+ return faces
+}
+function Rpopulate(c,b,phase,mode='balanced',limit=180,scope=null){
+ let lists=RcandidatePatches(c,b,phase,mode),form=Bcopy(c.form),children=Rchildren(c.form),selected=Array.from({length:c.form.length},()=>[]),at=Array(6).fill(0),count=0;
+ // Equal opportunities for every surface; the visible image cannot consume
+ // all of the subdivision budget. Hidden-only rounds do not change the front.
+ for(let round=0;round<limit&&count<limit;round++){let added=0;
+  for(let j=0;j<6&&count<limit;j++){let f=(j+phase)%6,arr=lists[f];if(scope?.face!=null&&f!==scope.face)continue;
+   while(at[f]<arr.length){let q=arr[at[f]++],p=form[q.parent],used=selected[q.parent];if(scope?.family!=null&&p.family!==scope.family)continue;let
+        cap=Math.max(3,Math.min(36,Math.ceil((p.r/q.r)**2*1.35)));
+    if(children[q.parent].length+used.length>=cap)continue;
+    if(used.some(o=>Math.hypot(o.x-q.x,o.y-q.y,o.z-q.z)<Math.max(o.r,q.r)*.91))continue;
+    let child={...Bpoint(q.x,q.y,q.z,q.r,1,1,1,'daughter',q.parent),family:p.family,major:false,level:p.level+1,cx:q.x,cy:q.y,cr:q.r,rho:p.rho};
+    form.push(child);used.push(child);count++;added++;break
+   }
+  }if(!added)break
+ }
+ if(!count)return null;
+ // Filter new children that remain buried after packing. An analytically
+ // exposed child must own at least one axial ray. Existing parents are
+ // untouched and candidate indices remain valid.
+ let oldCount=c.form.length,packed=Ratlas(form,N),hit=new Uint16Array(form.length);
+ for(let face of packed.owner)for(let id of face)if(id>=oldCount)hit[id]++;
+ let retained=form.slice(0,oldCount);for(let i=oldCount;i<form.length;i++)if(hit[i])retained.push(form[i]);
+ return retained.length>oldCount?retained:null
+}
+function Rsubtree(form,index){
+ let ids=new Set([index]);for(let i=index+1;i<form.length;i++)if(ids.has(form[i].parent))ids.add(i);return ids
+}
+function Rchange(form,index,mode,amount=0){
+ let p=form[index];if(!p||p.parent<0)return null;let ids=Rsubtree(form,index);
+ if(mode==='prune'){
+  let remap=new Map(),out=[];for(let i=0;i<form.length;i++)if(!ids.has(i)){remap.set(i,out.length);out.push({...form[i],parent:form[i].parent<0?-1:remap.get(form[i].parent)})}
+  return Lshape(out).ok?out:null
+ }
+ let a=Bcopy(form),q=form[p.parent],ca=Math.cos(amount),sa=Math.sin(amount);
+ for(let i of ids){let v=a[i];if(mode==='radius'){v.x=p.x+(v.x-p.x)*amount;v.y=p.y+(v.y-p.y)*amount;v.z=p.z+(v.z-p.z)*amount;v.r*=amount}
+  else if(mode==='density')v.rho=clamp(v.rho*amount,.40,1.25);
+  else if(mode==='swing'){let x=v.x-q.x,z=v.z-q.z;v.x=q.x+x*ca-z*sa;v.z=q.z+x*sa+z*ca}
+ }
+ return Lshape(a).ok?a:null
+}
+function ReditTrials(c,b,phase,limit=2){
+ let rad=Rradius(N,b),r=Rmeasure(c),a=r.atlas.owner[5],p=r.photo.bands[b],d=new Map(),n=N;
+ for(let y=1;y<n-1;y+=2)for(let x=1;x<n-1;x+=2){let k=y*n+x,i=a[k];if(i<0)continue;let q=c.form[i];if(q.parent<0||q.r<rad*.55||q.r>rad*1.85)continue;
+  let s=p.tiles[Rtile(x,y,n)],excess=Math.max(0,s.render-s.target),v=excess*3+Math.abs(p.resid[k]);let o=d.get(i)||{value:0,n:0,excess:0};o.value+=v;o.n++;o.excess+=excess;d.set(i,o)
+ }
+ let ids=[...d].sort((a,b)=>b[1].value/b[1].n-a[1].value/a[1].n).slice(0,limit),out=[];
+ for(let [i,q] of ids){let form=Rchange(c.form,i,'radius',q.excess/q.n>.004?.82:1.12);if(form)out.push(form);
+  let turn=Rchange(c.form,i,'swing',(phase%2?1:-1)*.13);if(turn)out.push(turn);let material=Rchange(c.form,i,'density',phase%2?.84:1.18);if(material)out.push(material);
+  if(q.excess/q.n>.014){let f=Rchange(c.form,i,'prune');if(f)out.push(f)}
+ }
+ return out
+}
+function Rscore(c,r,b){
+ let band=r.photo.bands[b],def=0,over=0;
+ for(let f of r.bands[b]){def+=f.deficit+.7*f.parity+.75*f.excess;over+=f.overshoot}
+ // The texture term is local and signed, so adding uniform noise cannot win.
+ return .72*c.loss+.24*c.macro.error+.25*c.macro.contrast+.68*r.energy+.52*band.energy+.28*band.signed+.095*r.coverage+.16*def/6+.012*over/6
+}
+function Rbrief(c){
+ let r=Rmeasure(c);
+ return {loss:c.loss,macro:{error:c.macro.error,contrast:c.macro.contrast},p:{alpha:c.p.alpha},shape:c.shape,lobes:c.lobes,
+   r:{energy:r.energy,signed:r.signed,coverage:r.coverage,coverageWorst:r.coverageWorst,bands:r.bands.map(a=>a.map(q=>({deficit:q.deficit,overshoot:q.overshoot,parity:q.parity,excess:q.excess,coverage:q.coverage}))),photo:{bands:r.photo.bands.map(q=>({energy:q.energy,signed:q.signed,global:q.global,tiles:q.tiles}))}}}
+}
+function Rgate(base,cur,q,b,anchor,continuing=false){
+ if(!q||!q.shape.ok||!Lgate(cur.lobes,q.lobes)||!Lgate(base.lobes,q.lobes))return false;
+ let br=base.r,cr=cur.r,qr=q.r,cs=cr.photo.bands[b],qs=qr.photo.bands[b];
+ if(q.loss>base.loss+(continuing?.0025:.009)||q.macro.error>base.macro.error+.005||q.macro.contrast>base.macro.contrast+.005||q.p.alpha>base.p.alpha+.004)return false;
+ if(qr.photo.bands.some((v,i)=>v.global.render>v.global.target*1.20+.004&&v.global.render>cr.photo.bands[i].global.render+.002))return false;
+ if(qs.tiles.some((v,i)=>v.count>=7&&v.render>v.target*1.35+.008&&v.render>cs.tiles[i].render+.003))return false;
+ if(qr.bands[b].some((v,i)=>i!==5&&v.excess>cr.bands[b][i].excess+.025&&v.excess>.055))return false;
+ if(qr.signed>br.signed+.0025||qr.energy>br.energy+.003||qr.coverage>cr.coverage+.008)return false;
+ let before=Rscore(cur,cr,b),after=Rscore(q,qr,b),coverage=cr.coverage-qr.coverage,texture=cs.energy-qs.energy,signed=cs.signed-qs.signed,
+     faceGain=cr.bands[b].reduce((a,v,i)=>a+v.deficit+.7*v.parity+.75*v.excess-qr.bands[b][i].deficit-.7*qr.bands[b][i].parity-.75*qr.bands[b][i].excess,0)/6;
+ return after<before-1e-6&&(coverage>.00035||faceGain>.001||texture>.00005||signed>.00005||q.loss<cur.loss-1e-6)
+}
+function Rtrial(desc,base,cur,b,anchor,continuing){
+ let q=Lcandidate(desc);if(!q)return null;let st=Rbrief(q);if(!Rgate(base,cur,st,b,anchor,continuing))return null;
+ if(!PvolumeOK(anchor,PvolumeAudit(q.d,N,q.qref)))return null;
+ return {candidate:q,score:Rscore(st,st.r,b)}
+}
+async function Rbatch(forms,c,base,b,anchor,continuing,valid){
+ let t=performance.now(),cur=Rbrief(c),guard=Rbrief(base),rank=Rscore(cur,cur.r,b),next=c,descs=forms.map(f=>Ldesc(c,f));
+ PphysicalCount+=forms.length;
+ try{
+  if(Ppool){try{let g=Array.from({length:Math.min(Ppool.length,descs.length)},()=>[]);descs.forEach((d,i)=>g[i%g.length].push(d));PlobeWorkerBatches++;
+   let results=await Promise.all(g.map((forms,i)=>Ppool[i].ask('subdivision-trials',{forms,base:guard,cur,b,anchor,continuing}))),win=-1;
+   for(let i=0;i<results.length;i++)if(results[i]&&results[i].score<rank){rank=results[i].score;win=i}
+   return win>=0?await Ppool[win].ask('take'):c
+  }catch(e){Pclose();if(!valid())return c}}
+  for(let desc of descs){if(!valid())break;let q=Rtrial(desc,guard,cur,b,anchor,continuing);if(q&&q.score<rank){rank=q.score;next=q.candidate}}
+  return next
+ }finally{PphysicalSeconds+=(performance.now()-t)/1000}
+}
+async function Rrefine(c,bands,tick,valid,{epoch=0,rounds=1,continuing=false,edits=true}={}){
+ let base=c,anchor=PvolumeAudit(c.d,N,c.qref),baseStats=Rsummary(c),n=N,accepted=0,attempted=0,stages=[];
+ let w=Math.min(128,N),px=continuing?null:PfullAt(w),
+     verify=q=>{if(!px)return null;let m=PphysicalModel(q),v=PfullVerify(PphysRows(m,0,0,w,0,w,true,true,false),px,m.bg,w);return {rgb:v.rgb,alpha:v.alpha,focus:v.focus.objective}},
+     beforePhoto=verify(base),afterPhoto=beforePhoto;
+
+ for(let b of bands){if(!Ractive(n,b)||!valid())continue;
+  for(let j=0;j<rounds;j++){
+   await tick();if(!valid())return c;let phase=epoch*5+b*3+j+1,cap=Math.min(480,Math.max(24,Math.round(180*Math.pow(.065/Rscales[b],.58)*n/192)));
+   let stats=Rmeasure(c),worst=stats.bands[b].map((v,i)=>({i,need:v.deficit+.7*v.parity})).sort((a,b)=>b.need-a.need),face=worst[j%worst.length].i,
+       fam=[...stats.photo.bands[b].families].filter(([id,v])=>v.count>6).sort((a,b)=>(b[1].target-b[1].render)-(a[1].target-a[1].render)),
+       family=fam.length?fam[(phase+j)%Math.min(4,fam.length)][0]:null;
+   // Test an all-angle pack, a focused exposed patch, and a separately
+   // protected hidden patch. Large proposals are not the only choice.
+   let forms=[Rpopulate(c,b,phase,'balanced',cap),Rpopulate(c,b,phase+2,'broad',Math.min(cap,Math.max(12,Math.round(cap*.22))),{face}),Rpopulate(c,b,phase+4,'hidden',Math.round(cap*.50),{face:face===5?worst.find(q=>q.i!==5).i:face})];
+   if(family!=null)forms.push(Rpopulate(c,b,phase+1,'broad',Math.min(cap,Math.max(12,Math.round(cap*.30))),{family}));
+   if(face!==5&&stats.bands[b][5].deficit>.12)forms.push(Rpopulate(c,b,phase+3,'balanced',Math.min(cap,Math.max(9,Math.round(cap*.17))),{face:5}));
+   if(edits)forms.push(...ReditTrials(c,b,phase,1));
+   forms=forms.filter(Boolean);if(!forms.length)continue;
+   let next=await Rbatch(forms,c,base,b,anchor,continuing,valid),tested=forms.length;attempted+=tested;
+   if(next!==c&&beforePhoto){let check=verify(next);if(check.rgb>beforePhoto.rgb+Math.max(.0015,beforePhoto.rgb*.020)||check.alpha>beforePhoto.alpha+.003||check.focus>beforePhoto.focus+.010)next=c;else afterPhoto=check}
+   if(next===c){if(j===0&&b>0)Lpublish(c,'Subdivision scale '+(b+1)+'/5 · tested '+tested+' local alternatives · retained correct structure');continue}
+   c=next;accepted++;stages.push({band:b+1,count:c.form.length,energy:Rmeasure(c).energy,signed:Rmeasure(c).signed,coverage:Rmeasure(c).coverage});let s=Rmeasure(c),depth=s.levels.reduce((m,v,i)=>v?i:m,0);
+   Lpublish(c,'Adaptive subdivision scale '+(b+1)+'/5 · depth '+depth+' · '+c.form.length+' billows · all six directions measured');
+  }
+ }
+ if(!valid())return c;
+ // Check the actual density surface, not just the analytic proposal atlas.
+ // Record the comparison even when no further subdivision is accepted.
+ let beforeAudit=PdetailSummary(PdetailAudit(base.d,N,base.qref)),afterAudit=c===base?beforeAudit:PdetailSummary(PdetailAudit(c.d,N,c.qref));
+ // The retained checkpoint was already checked independently at every
+ // accepted size band. Report the actual density and source-photo metrics.
+ c.subdivisionPass={attempted,accepted,stages,before:baseStats,after:Rsummary(c),beforeAudit,afterAudit,beforePhoto,afterPhoto};
+ return c
+}
+
 async function LlateStructure(c,tick,valid){
  // Only the last resolution can fill a demonstrated texture-energy deficit.
  // The new primitive family is kept only within the one-time broad-form and
@@ -1887,7 +2179,7 @@ async function Lfinish(c,e,tick,valid,epoch=0){
  if(!valid())return null;c=await PpreciseLight(c,tick,valid);if(!c||!valid())return null;
  let volume=PvolumeAudit(c.d,N,c.qref),audit=PdetailSummary(PdetailAudit(c.d,N,c.qref));Lpublish(c,'Verified persistent lobe geometry');
  let model=PphysicalModel(c);
- return {form:c.form,d:c.d,raw:c.d,C:c.C,I:c.I,p:c.p,physModel:model,refinement:{qref:c.qref,loss:c.loss,Z:c.Z,rank:c.rank,lobes:c.lobes,lobeAnchor:e?.refinement?.lobeAnchor||c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,detailAudit:audit,volumeAudit:volume,volumeAnchor:e?.refinement?.volumeAnchor||volume,coarseBG:c.bg,epoch:epoch||0}}
+ return {form:c.form,d:c.d,raw:c.d,C:c.C,I:c.I,p:c.p,physModel:model,refinement:{qref:c.qref,loss:c.loss,Z:c.Z,rank:c.rank,lobes:c.lobes,lobeAnchor:e?.refinement?.lobeAnchor||c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,subdivision:Rsummary(c),subdivisionPass:c.subdivisionPass,detailAudit:audit,volumeAudit:volume,volumeAnchor:e?.refinement?.volumeAnchor||volume,coarseBG:c.bg,epoch:epoch||0}}
 }
 async function Lfit(pixels,n,options,tick,valid){
  history=[];fitDisplayN=n;let coarse=Math.min(48,n);await Pinit(coarse===n?pixels:resamplePixels(pixels,n,coarse),coarse);PsetTF();
@@ -1919,7 +2211,7 @@ async function Lfit(pixels,n,options,tick,valid){
    for(let j=0;j<2;j++){let q=await Lbatch(LcueTrials(c,2,5,j),c,true,valid);if(q===c)break;c=q;Lpublish(c,'Accepted localized final-scale billow')}
   }
  }
- if(!valid())return null;if(N>=96){c=await LlateStructure(c,tick,valid);c=await Lhidden(c,tick,valid)}return Lfinish(c,null,tick,valid)
+ if(!valid())return null;if(N>=96){c=await LlateStructure(c,tick,valid);c=await Lhidden(c,tick,valid);c=await Rrefine(c,[0,1,2,3,4],tick,valid,{rounds:2,edits:true})}return Lfinish(c,null,tick,valid)
 }
 async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
  if(!e.form?.length||!e.refinement?.lobes)return e;
@@ -1927,8 +2219,7 @@ async function Prefine(e,fine,tick,valid,extra=0,epoch=0,band=0){
  let prior=c;c=await Lopt(c,Math.max(1,Math.min(3,extra||2)),tick,valid,epoch);
  if(!valid())return null;
  if(band===0||epoch%4===0)c=await Llighting(c,tick,valid);
- if(band>=2&&N>=96){let ids=c.macro.regions.sort((a,b)=>b.e-a.e).slice(0,2).map(p=>p.id),level=band===4&&c.form.some(p=>p.level===1)?2:1;
-  c=await Lbatch([...LcueTrials(c,level,6,epoch),...[.23,.31,.38].map((f,i)=>Ldesc(c,Lcaps(c.form,level,f,epoch*.83+i,ids)))],c,true,valid)}
+ if(N>=96)c=await Rrefine(c,[band],tick,valid,{epoch,rounds:2,continuing:true,edits:true});
  if(!valid())return null;if(c===prior)return e;
  if(!Lgate(e.refinement.lobes,c.lobes)||!Lgate(e.refinement.lobeAnchor,c.lobes)||!PvolumeOK(e.refinement.volumeAnchor||e.refinement.volumeAudit,PvolumeAudit(c.d,N,c.qref)))return e;
  return Lfinish(c,e,tick,valid,epoch)
@@ -2392,7 +2683,7 @@ async function PgamePack(opt={}){
   lighting:{sunDirectionOfTravel:[sd[0],-sd[1],sd[2]],sunElevationDeg:Math.asin(clamp(sd[1],-1,1))*180/Math.PI,phaseFunction:{type:'Henyey-Greenstein, multiple-scattering octaves',g:PG,profile:m.phaseProfile||0,forwardBlend:{g:.52,weight:.30*Math.min(1,m.phaseProfile||0)},silverLining:{power:8,strength:.35*Math.min(1,m.phaseProfile||0)},backwardBlend:{g:-.18,weight:.22*Math.min(1,m.phaseProfile||0)},directToDiffuseProfile:Math.max(0,(m.phaseProfile||0)-1),skyZenithWeight:m.ambientProfile||0,localDiffuseEscapeWeight:m.localProfile||0,octaves:Poctaves(0,m.phaseProfile||0).map((o,i)=>({energy:o[0],extinctionScale:o[1],g:PG*Math.pow(.5,i)}))},
    measuredLightColorsLinear:{sun:[m.Cp[0],m.Cp[4],m.Cp[8]],diffuseSun:[m.Cp[0],m.Cp[4],m.Cp[8]],skyDome:[m.Cp[1],m.Cp[5],m.Cp[9]],ground:[m.Cp[2],m.Cp[6],m.Cp[10]],[m.directSplit?"directSun":"aerialPerspective"]:[m.Cp[3],m.Cp[7],m.Cp[11]],additionalAirlight:m.air||[0,0,0]},ambientDiffusionExtinctionScale:PKAMB},
   atlases:{slicesAlong:'Z (0 = farthest from camera)',tilesPerRow:A.cols,rows:A.rows,tileSize:n,lightingChannels:{R:'sun transmittance',G:'sky-dome visibility',B:'ground visibility',A:'density'}},
-  mesh:{iso:.5,vertices:me.P.length/3,triangles:me.I.length/3,vertexColors:'baked physical radiance, linear'},surfaceDetail:best.refinement?.detailAudit};
+  mesh:{iso:.5,vertices:me.P.length/3,triangles:me.I.length/3,vertexColors:'baked physical radiance, linear'},surfaceDetail:best.refinement?.detailAudit,subdivision:best.refinement?.subdivision};
  add('cloud_params.json',new TextEncoder().encode(JSON.stringify(meta,null,1)));
  add('README.txt',new TextEncoder().encode(PREADME(n,size,A,m.gain*55/n)));
  return files
