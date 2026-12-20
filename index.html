@@ -1440,6 +1440,34 @@ function PmicroSurface(c,a,amplitude,epoch,localOnly=false){
 // mapped onto the photo's), colour by brightness level (each level's mean
 // colour moves to the photo's at that level, keeping the model's own local
 // colour variation). One global response, applied identically by every renderer.
+
+// Learned scattering. Radiance at every sample is a cubic polynomial (56 terms per
+// channel) of the light that reaches it -- sun (multiple-scattering octaves), sky
+// visibility, ground bounce, direct beam -- and its height in the cloud. These are
+// properties of each voxel, not of a view, so the same function renders every
+// side of the cloud. Fitted by ridge least squares to the photo on the front view;
+// kept only if more cloud pixels land close to the photo than with the linear model.
+const PAPP_EXP=(()=>{let o=[];for(let a=0;a<=3;a++)for(let b=0;b<=3-a;b++)for(let c=0;c<=3-a-b;c++)for(let d=0;d<=3-a-b-c;d++)for(let e=0;e<=3-a-b-c-d;e++)o.push([a,b,c,d,e]);return o})();
+function PappTerms(s,x){let p=[];for(let k=0;k<5;k++){let v=x[k]*s[k];p.push([1,v,v*v,v*v*v])}return PAPP_EXP.map(([a,b,c,d,e])=>p[0][a]*p[1][b]*p[2][c]*p[3][d]*p[4][e])}
+function PappEval(A,x){let t=PappTerms(A.s,x),o=[0,0,0];for(let c=0;c<3;c++){let w=A.w[c],v=0;for(let k=0;k<t.length;k++)v+=w[k]*t[k];o[c]=Math.max(0,v)}return o}
+function PfitApp(m){
+ let w=m.n,f=typeof PfullAt==='function'?PfullAt(w):null;if(!f)return null;
+ let B=PphysRows({...m,app:null,tone:null},0,0,w,0,w,'basis',true),X=[],Y=[],s=[0,0,0,0,0];
+ for(let p=0;p<w*w;p++){let a=B[p*5+4],ta=f[p*4+3]/255;if(a<.97||ta<.9)continue;let y=(p/w|0)+.5,x=[B[p*5]/a,B[p*5+1]/a,B[p*5+2]/a,B[p*5+3]/a,y/m.n];X.push(x);Y.push([lin(f[p*4]/255),lin(f[p*4+1]/255),lin(f[p*4+2]/255)]);for(let k=0;k<5;k++)s[k]=Math.max(s[k],Math.abs(x[k]))}
+ if(X.length<2000)return null;s=s.map(v=>1/Math.max(1e-6,v));
+ let T=X.map(x=>PappTerms(s,x)),K=T[0].length,G=new Float64Array(K*K),bs=[new Float64Array(K),new Float64Array(K),new Float64Array(K)];
+ for(let i=0;i<T.length;i++){let t=T[i];for(let a=0;a<K;a++){let ta=t[a];if(!ta)continue;for(let b=a;b<K;b++)G[a*K+b]+=ta*t[b];for(let c=0;c<3;c++)bs[c][a]+=ta*Y[i][c]}}
+ for(let a=0;a<K;a++)for(let b=0;b<a;b++)G[a*K+b]=G[b*K+a];
+ let tr=0;for(let a=0;a<K;a++)tr+=G[a*K+a];for(let a=0;a<K;a++)G[a*K+a]+=1e-7*tr/K;
+ let W=bs.map(b=>PcholSolve(G,b,K));if(W.some(v=>!v))return null;
+ let A={s,w:W.map(v=>Array.from(v))};
+ // accept only if more cloud pixels are close (8-bit, worst channel) than with the linear colours
+ const close=(fn)=>{let k=0;for(let i=0;i<X.length;i++){let c=fn(i),d=0;for(let j=0;j<3;j++)d=Math.max(d,Math.abs(enc(c[j])-enc(Y[i][j])));if(d<=10)k++}return k};
+ let P=m.Cp,air=m.air||[0,0,0],old=close(i=>{let x=X[i];return [0,1,2].map(c=>Math.max(0,P[c*4]*x[0]+P[c*4+1]*x[1]+P[c*4+2]*x[2]+P[c*4+3]*x[3]+air[c]))}),neu=close(i=>PappEval(A,X[i]));
+ return neu>old?A:null
+}
+function PcholSolve(A,b,n){let L=new Float64Array(n*n);for(let i=0;i<n;i++)for(let j=0;j<=i;j++){let s=A[i*n+j];for(let k=0;k<j;k++)s-=L[i*n+k]*L[j*n+k];if(i===j){if(s<=0)return null;L[i*n+i]=Math.sqrt(s)}else L[i*n+j]=s/L[j*n+j]}
+ let y=new Float64Array(n);for(let i=0;i<n;i++){let s=b[i];for(let k=0;k<i;k++)s-=L[i*n+k]*y[k];y[i]=s/L[i*n+i]}let x=new Float64Array(n);for(let i=n-1;i>=0;i--){let s=y[i];for(let k=i+1;k<n;k++)s-=L[k*n+i]*x[k];x[i]=s/L[i*n+i]}return x}
 const PTB=32;
 function PfitTone(m){
  let w=m.n,f=typeof PfullAt==='function'?PfullAt(w):null;if(!f)return null;
@@ -1462,7 +1490,7 @@ function PtoneApply(T,r,g,b){
  for(let j=0;j<3;j++){let cmj=T.cm[q*3+j]*(1-t)+T.cm[q1*3+j]*t,ctj=T.ct[q*3+j]*(1-t)+T.ct[q1*3+j]*t;res.push(l2*ctj*o[j]/Math.max(1e-4,cmj))}
  return res
 }
-function PphysicalModel(cur,n=N){let m=PphysicalModel0(cur,n);try{m.tone=PfitTone(m)}catch(err){m.tone=null}return m}
+function PphysicalModel(cur,n=N){let m=PphysicalModel0(cur,n);try{m.app=PfitApp(m)}catch(err){m.app=null}try{m.tone=PfitTone(m)}catch(err){m.tone=null}return m}
 function PphysicalModel0(cur,n=N){return {phys:true,n,d:cur.d.map(v=>v/cur.qref),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,Cp:cur.renderC||cur.C,bg:cur.renderBG||cur.bg,psun:cur.sd,gain:3.2*n/55,phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0,directSplit:!!cur.renderSplit,air:cur.renderAir||[0,0,0]}}
 function PsurfaceVerify(cur){let m=PphysicalModel(cur);return PfullVerify(PphysRows(m,0,0,N,0,N,true,true,false),PfullAt(N),m.bg,N).rgb}
 async function PcompleteSurface(cur,tick,valid,epoch=0){
@@ -1725,7 +1753,7 @@ function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
     if(geometry){if(dv<.5)continue;let h=.7,gx=Ptri(D,n,X+h,Y,Z)-Ptri(D,n,X-h,Y,Z),gy=Ptri(D,n,X,Y+h,Z)-Ptri(D,n,X,Y-h,Z),gz=Ptri(D,n,X,Y,Z+h)-Ptri(D,n,X,Y,Z-h),l=Math.hypot(gx,gy,gz)||1;R=G=B=.06+.5*Math.abs((gx*f[0]+gy*f[1]+gz*f[2])/l);tr=0;break}
     let o=Pvd(m,dv),tau=sample(TS)+shd,beam=p0[0]*Math.exp(-p0[1]*tau),l4=e.directSplit?beam:1,sb=(e.directSplit?0:beam)+p1[0]*Math.exp(-p1[1]*tau)+p2[0]*Math.exp(-p2[1]*tau)+p3[0]*Math.exp(-p3[1]*tau),sk=sample(SV),gr=Math.exp(-PKAMB*sample(TD));
     if(!e.sv)sk=Math.exp(-PKAMB*sk);sk*=occ;
-    let a1=-Math.expm1(-o*ds),wt=tr*a1;if(basis){R+=wt*sb;G+=wt*sk;B+=wt*gr;L+=wt*l4}else{R+=wt*Math.max(0,P[0]*sb+P[1]*sk+P[2]*gr+P[3]*l4+air[0]);G+=wt*Math.max(0,P[4]*sb+P[5]*sk+P[6]*gr+P[7]*l4+air[1]);B+=wt*Math.max(0,P[8]*sb+P[9]*sk+P[10]*gr+P[11]*l4+air[2])}tr*=1-a1;if(tr<.002)break;
+    let a1=-Math.expm1(-o*ds),wt=tr*a1;if(basis){R+=wt*sb;G+=wt*sk;B+=wt*gr;L+=wt*l4}else if(e.app){let c=PappEval(e.app,[sb,sk,gr,l4,Y/n]);R+=wt*c[0];G+=wt*c[1];B+=wt*c[2]}else{R+=wt*Math.max(0,P[0]*sb+P[1]*sk+P[2]*gr+P[3]*l4+air[0]);G+=wt*Math.max(0,P[4]*sb+P[5]*sk+P[6]*gr+P[7]*l4+air[1]);B+=wt*Math.max(0,P[8]*sb+P[9]*sk+P[10]*gr+P[11]*l4+air[2])}tr*=1-a1;if(tr<.002)break;
    }
   }
   if(e.tone&&!basis){let a=1-tr;if(a>1e-5){let c=PtoneApply(e.tone,R/a,G/a,B/a);R=c[0]*a;G=c[1]*a;B=c[2]*a}}
@@ -1758,6 +1786,13 @@ function PgpuSetup(e){
    if(l<=tlx[0]){q=0;t=0.;}else if(l>=tlx[32]){q=32;t=0.;}else{for(int k=1;k<=32;k++){if(tlx[k]>l){q=k-1;t=(l-tlx[q])/(tlx[k]-tlx[q]);break;}}}
    int q1=min(32,q+1);float l2=l<=tlx[0]?tly[0]:l>=tlx[32]?tly[32]*l/tlx[32]:tly[q]+(tly[q1]-tly[q])*t;
    vec3 cm=tcm[q]*(1.-t)+tcm[q1]*t,ct=tct[q]*(1.-t)+tct[q1]*t;return l2*ct*(c/l)/max(cm,vec3(1e-4));}
+
+  uniform int useApp;uniform float appS[5];uniform vec4 appW[42];
+  float aw(int i){return appW[i/4][i%4];}
+  vec3 appEval(vec4 l,float h){float x[5];x[0]=l.x;x[1]=l.y;x[2]=l.z;x[3]=l.w;x[4]=h;float p[20];for(int k=0;k<5;k++){float v=x[k]*appS[k];p[k*4]=1.;p[k*4+1]=v;p[k*4+2]=v*v;p[k*4+3]=v*v*v;}
+   vec3 o=vec3(0);int t=0;for(int a=0;a<=3;a++)for(int b=0;b<=3;b++){if(a+b>3)continue;for(int c=0;c<=3;c++){if(a+b+c>3)continue;for(int d=0;d<=3;d++){if(a+b+c+d>3)continue;for(int e=0;e<=3;e++){if(a+b+c+d+e>3)continue;
+    float term=p[a]*p[4+b]*p[8+c]*p[12+d]*p[16+e];o+=term*vec3(aw(t),aw(56+t),aw(112+t));t++;}}}}
+   return max(o,vec3(0));}
   vec4 samp(vec3 p){return texture(vol,(clamp(p,vec3(0),vec3(n-1.001))+.5)/n);}
   float dtex(vec3 p){vec3 a=floor(p),q=p-a;ivec3 i=ivec3(a)&127,k=(i+1)&127;
    float c000=texelFetch(dtile,ivec3(i.x,i.y,i.z),0).r,c100=texelFetch(dtile,ivec3(k.x,i.y,i.z),0).r,c010=texelFetch(dtile,ivec3(i.x,k.y,i.z),0).r,c110=texelFetch(dtile,ivec3(k.x,k.y,i.z),0).r,
@@ -1783,7 +1818,7 @@ function PgpuSetup(e){
     if(d.x<.002)continue;
     if(shape==1){if(d.x<.5)continue;vec3 g=vec3(samp(x+vec3(.7,0,0)).x-samp(x-vec3(.7,0,0)).x,samp(x+vec3(0,.7,0)).x-samp(x-vec3(0,.7,0)).x,samp(x+vec3(0,0,.7)).x-samp(x-vec3(0,0,.7)).x);rgb=vec3(.06+.5*abs(dot(g,f)/max(length(g),1e-7)));tr=0.;break;}
     float h=clamp((d.x-0.33)/0.1,0.,1.),v=gain*(0.97*h*h*(3.-2.*h)+0.03*min(d.x,1.5)),a=1.-exp(-v*ds);
-    vec4 scatter=phase*exp(-atten*(d.y+shd));float beam=scatter.x;vec4 l=vec4(dot(scatter,vec4(1))-(split==1?beam:0.),d.z*occ,exp(-.15*d.w),split==1?beam:1.);rgb+=tr*a*max(vec3(0),vec3(dot(cR,l),dot(cG,l),dot(cB,l))+air);tr*=1.-a;if(tr<.002)break;
+    vec4 scatter=phase*exp(-atten*(d.y+shd));float beam=scatter.x;vec4 l=vec4(dot(scatter,vec4(1))-(split==1?beam:0.),d.z*occ,exp(-.15*d.w),split==1?beam:1.);rgb+=tr*a*(useApp==1?appEval(l,x.y/n):max(vec3(0),vec3(dot(cR,l),dot(cG,l),dot(cB,l))+air));tr*=1.-a;if(tr<.002)break;
    }if(useTone==1){float ta=1.-tr;if(ta>1e-5)rgb=ta*toneApply(rgb/ta);}color=vec4(clamp(rgb,0.,1.),1.-tr);
   }`));
   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
@@ -1804,6 +1839,7 @@ function PgpuSetup(e){
     gl.uniform4fv(U('dpa'),[Q.A,Q.c,Q.sh,Q.ao]);gl.uniform4fv(U('dpb'),[Q.h,Q.b0,Q.b1,Q.bw]);gl.uniform2fv(U('dps'),[Q.s0,Q.s1]);gl.uniform3fv(U('dsun'),[-ps[0]/sq,-ps[1]/sq,-ps[2]/sq]);}
    gl.activeTexture(gl.TEXTURE0);}
   {let T=e.tone,U=k=>gl.getUniformLocation(program,k);gl.uniform1i(U('useTone'),T?1:0);if(T){gl.uniform1fv(U('tlx'),T.lx);gl.uniform1fv(U('tly'),T.ly);gl.uniform3fv(U('tcm'),T.cm);gl.uniform3fv(U('tct'),T.ct)}}
+  {let A=e.app,U=k=>gl.getUniformLocation(program,k);gl.uniform1i(U('useApp'),A?1:0);if(A){gl.uniform1fv(U('appS'),A.s);gl.uniform4fv(U('appW'),[...A.w[0],...A.w[1],...A.w[2]])}}
   gl.uniform1i(gl.getUniformLocation(program,'vol'),0);gl.uniform1f(loc.n,e.n);gl.uniform1f(loc.gain,e.gain);gl.uniform1i(loc.split,+!!e.directSplit);gl.uniform3fv(loc.air,e.air||[0,0,0]);
   let b=Pbounds(e);gl.uniform3fv(loc.lo,b.lo);gl.uniform3fv(loc.hi,b.hi);
   for(let [i,k] of ['cR','cG','cB'].entries())gl.uniform4fv(loc[k],e.Cp.slice(i*4,i*4+4));
