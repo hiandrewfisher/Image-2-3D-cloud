@@ -3014,12 +3014,21 @@ async function zip(files){
 }
 let Ppublished=null,PsnapshotPending=null,PfitRun=0,PsnapshotRevision=0,PviewerPort=null,PviewerID=0;
 function Ppublish(data,label,complete=false){Ppublished={...data,n:data.model?.n||N,run:PfitRun,revision:++PsnapshotRevision,label,complete};if(PsnapshotPending)PsendSnapshot(PsnapshotPending)}
-function PsendSnapshot(a){if(a.run!==PfitRun)return; if(!Ppublished||!PviewerPort){PsnapshotPending=a;return}PsnapshotPending=null;PviewerPort.postMessage({...Ppublished,request:a.request})}
+// Display-only camera response (brightness-level tone/colour fit, 8eee73f).
+// Fitted once per published snapshot against the photo and applied by the 3D
+// view and render panel. The fitting loops keep verifying untoned physics, so
+// the lobe/billow geometry search is unaffected.
+function PwithTone(m){if(!m||m.tone)return m;let t=null;try{t=PfitTone(m)}catch(err){t=null}return t?{...m,tone:t}:m}
+function PdisplaySnapshot(P){if(P.shown)return P.shown;let o={...P};
+ if(o.model)o.model=PwithTone(o.model);
+ else if(o.candidate){let c=o.candidate;o.model=PwithTone(PphysicalModel(c,P.n));delete o.candidate}
+ P.shown=o;return o}
+function PsendSnapshot(a){if(a.run!==PfitRun)return; if(!Ppublished||!PviewerPort){PsnapshotPending=a;return}PsnapshotPending=null;let o=PdisplaySnapshot(Ppublished);delete o.shown;PviewerPort.postMessage({...o,request:a.request})}
 function PinstallSnapshot(a){
  let job=PrenderQueue.then(()=>{
   PdropRender();N=a.n;Pcount=1;let model=a.model;
   if(!model&&a.candidate)model=PphysicalModel(a.candidate,a.n);
-  if(!model&&a.raw){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;PFULL.set(a.n,a.full||a.pixels);prep(a.pixels,a.n);PsetTF();let sd=a.sd.slice();if(sd[1]<0)sd=sd.map(v=>-v);sd[1]=Math.max(.08,sd[1]);model=PphysicalModel(PphysEval(a.raw,sd),a.n);PgeomOwner=PgeomLight=null;PFULL.clear()}
+  if(!model&&a.raw){PFULL.clear();PTFn=0;PTRANS=!!a.transparent;PFULL.set(a.n,a.full||a.pixels);prep(a.pixels,a.n);PsetTF();let sd=a.sd.slice();if(sd[1]<0)sd=sd.map(v=>-v);sd[1]=Math.max(.08,sd[1]);model=PwithTone(PphysicalModel(PphysEval(a.raw,sd),a.n));PgeomOwner=PgeomLight=null;PFULL.clear()}
   if(!model)throw Error('No 3D model available yet');
   best={physModel:model,d:model.d};PviewerID=a.request;PfitRun=a.run;postMessage({type:'snapshotReady',run:a.run,request:a.request,revision:a.revision,n:a.n,label:a.label,complete:a.complete})
  });PrenderQueue=job.catch(e=>postMessage({type:'snapshotError',run:a.run,request:a.request,error:String(e.message||e)}))
