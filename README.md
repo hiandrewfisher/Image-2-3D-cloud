@@ -111,6 +111,33 @@ This supersedes the density-mutation and displacement stages described in the hi
 
 **Reduced-resolution regression, not the user's full-resolution photograph:** on the second source crop in the repository's four-cloud comparison, a 48³ → 96³ → 192³ CPU run retained 9 of 9 identified visible formations, with every primitive's axis ratio exactly 1 and 590 rounded primitives at completion. The fraction of occupied axial runs that were very short was 0.061–0.100% across the three axes; this is a thin-run proxy, not proof of pixel-perfect reconstruction. The six rendered directions were inspected. Independent 96² RGB RMSE was 0.09613; this is worse than the previous reduced-resolution run's 0.05454 (different final volume schedules), and brightness, contour fit, and realism remain incomplete. Hidden-face detail deficit was 0.00444. The earlier source-photo accuracy is not claimed for this revision. CPU-only synthetic regression and Node worker-thread execution passed, including the rejection of stretched primitives, exact density reconstruction from the form, retained ownership during continuous refinement, and all six views. No real-browser GPU benchmark was performed. Hidden geometry remains inferred.
 
+## Adaptive recursive subdivision — December 20, 2026
+
+The earlier persistent-lobe revision only attempted a limited number of daughter billow passes. This revision retains those major formations but examines the exposed 3D surface at five sizes, from broad secondary formations to the smallest size resolved by the current voxel grid.
+
+- Each of six orthogonal surface atlases records the actual rounded primitive intersected by each projected ray. Competing candidates are attached to exposed parent patches; new children that remain buried after packing are discarded. There are distinct trials for the entire volume, individual observed families, and the least-complete hidden directions.
+- Local signed image-band residuals, local texture energy, actual projected surface coverage, and scale-specific geometric roughness are separate measures. Texture excess is checked as well as missing detail. Hidden targets are inferred from the corresponding observed formation or the observed cloud's overall detail, not from a fabricated rear image.
+- A region may gain a new smaller billow, swing its existing subtree rigidly, shrink or enlarge it uniformly, adjust its uniform condensate material, or remove a child subtree. Existing main lobe ownership and the volume audit must remain valid. The final-resolution pass can recurse past the earlier two daughter levels. Coarse-to-fine ordering and low-amplitude late caps protect early smooth forms. The five bands are bounded by actual voxel resolution.
+- Every accepted initial-fit subdivision checkpoint receives an independent physical source-view ray-march check against the same pre-subdivision error budget. Continuous refinement checks independently rendered source error and uses both measured detail completion and photographic improvement in its scale scheduler. Rejected improvements do not accumulate.
+- Compact candidate forms and detail summaries are sent to the existing worker lanes; the selected candidate alone transfers its full volume. The actual density is rebuilt from the persistent rounded hierarchy, not stretched. Six-direction subdivision data is included in the fit diagnostics and game-pack metadata.
+
+### Verified reduced-resolution tests
+
+Same second example crop used for the previous revision, 48³ → 96³ → 192³ (not the user's original photograph), 2 CPU worker lanes:
+
+| Measure | Before recursive pass | After recursive pass |
+|---|---:|---:|
+| Rounded primitives | 590 | 1,840 |
+| Identified visible main formations | 9 | 9 |
+| Hierarchy depth of daughters | 2 | 3 |
+| Adaptive local surface-detail deficit | 0.63356 | 0.50019 |
+| Actual six-direction density-surface deficit | 0.004441 | 0.000455 |
+| Independent 128² RGB RMSE | 0.096892 | 0.098715 |
+
+Seven of 71 subdivision candidates/batches' individual alternatives were retained as checkpoints. All six directions had exposed daughter surfaces; every primitive's axis ratio remained 1. The final 96² rendered RGB RMSE was 0.097973. The test took approximately 79 seconds in the Node worker-thread harness, not a mobile/browser speed measurement. The additional detail substantially reduced missing surface structure, but source color error increased modestly and the rear remains rougher than the foreground. Neither pixel-perfect source reconstruction nor exact unobserved geometry is claimed.
+
+Run `node tools/adaptive_subdivision_regression.cjs index.html` for a controlled synthetic target containing known nested rounded forms. The regression verifies six-face owner atlases, pruning and rigid subtree movement, rejection of stretched primitives, no retained entirely buried new children, worker evaluation, exact density rebuilding, valid main-lobe ownership and volume, and rendering all six views. It passed with four accepted checkpoints, reducing the adaptive deficit from 0.61316 to 0.53125 and independent RGB RMSE from 0.04729 to 0.04686. The earlier form-first smoke regression also passed. The new interactive browser/GPU workflow has not been independently retested here.
+
 ## Exports
 
 | File | Use |
