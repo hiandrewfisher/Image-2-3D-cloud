@@ -17,7 +17,7 @@ progress{width:100%;height:10px;accent-color:var(--acc);margin-top:14px}#status{
 .exports{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin:12px 0}.exports div{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--mute)}.exports b{display:block;color:var(--ink);font-size:14px}
 #packstatus{color:var(--ok);font-weight:600;min-height:22px}details{margin-top:12px}summary{cursor:pointer;color:var(--mute)}pre{max-height:240px;overflow:auto;white-space:pre-wrap;font-size:12px}p{line-height:1.5}
 @media(max-width:760px){.panels{grid-template-columns:1fr}.stat{grid-template-columns:repeat(2,1fr)}.viewer{grid-template-columns:1fr}#auditGrid{grid-template-columns:repeat(3,1fr)}}
-</style></head><body><header><h1>Image 2 3D Cloud <small id="appversion" style="font-size:.45em;font-weight:500;opacity:.6">v2026.12.20.2</small></h1><p>Turn one photo of a cloud into a physically lit 3D cloud you can orbit and drop into a game engine. Everything runs on your computer.</p></header><main>
+</style></head><body><header><h1>Image 2 3D Cloud <small id="appversion" style="font-size:.45em;font-weight:500;opacity:.6">v2026.12.20.3</small></h1><p>Turn one photo of a cloud into a physically lit 3D cloud you can orbit and drop into a game engine. Everything runs on your computer.</p></header><main>
 <section><h2><span class="n">1</span>Load a photo</h2><p class="sub">Any cloud photo works: a cutout with transparency, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.</p>
 <label id="drop"><input id="file" type="file" accept="image/*"><span><b>Drop a cloud photo here</b><br>or click to choose a file</span></label>
 <div class="row" style="margin-top:12px"><label class="f">Background in the photo<select id="bg"><option value="auto">Detect automatically</option><option value="alpha">Transparent</option><option value="blue">Sky</option><option value="black">Black</option><option value="white">White</option></select></label><label class="f">Detail<select id="quality" hidden><option value="96" selected>Best</option></select></label></div></section>
@@ -2566,8 +2566,8 @@ function PsteerPhysics(S,G){
  for(let z=0;z<n;z++)for(let y=0;y<n;y++){let h=1-(y+.5)/n,qe=P.QE*P.Q0*Math.exp(-P.QK*h),qb=P.Q0*Math.exp(-P.QK*h);for(let x=0;x<n;x++){let i=z*nn+y*n+x,v=qt[i];
   let lap=(x>0?qt[i-1]:v)+(x<n-1?qt[i+1]:v)+(y>0?qt[i-n]:v)+(y<n-1?qt[i+n]:v)+(z>0?qt[i-nn]:v)+(z<n-1?qt[i+nn]:v)-6*v;
   let t=th[i],q=v+P.diff*lap,qc=Math.max(0,q-qb*Math.exp(.07*t));
-  q+=P.relax*(qe-q)*(qc>0?.15:1);if(G)q+=G[i];q=Math.max(0,q);
-  let qc2=Math.max(0,q-qb*Math.exp(.07*t));t+=8*(qc2-qc0[i]);t-=P.relax*2*t;
+  if(qc<=0)q+=P.relax*(qe-q);if(G)q+=G[i];q=Math.max(0,q);
+  let qc2=Math.max(0,q-qb*Math.exp(.07*t));t+=8*(qc2-qc0[i]);if(qc2<=0)t-=P.relax*2*t;
   S.qt[i]=q;S.th[i]=t;S.qc[i]=qc2;
   let j=((z/r)|0)*mm+((y/r)|0)*m+((x/r)|0);B[j]+=.12*t-qc2;W[j]+=1}}
  // momentum: buoyancy plus turbulence, then pressure projection (incompressible)
@@ -2576,6 +2576,7 @@ function PsteerPhysics(S,G){
   if(edge){vx[j]=vy[j]=vz[j]=0;continue}
   let cl=S.qc[Math.min(len-1,((z*r)|0)*nn+((y*r)|0)*n+((x*r)|0))]>0?1:.3,px=x*f,py=y*f,pz=z*f,tt=S.time;
   vx[j]=vx[j]*P.damp+P.turb*(Pvnoise(px,py+tt,pz)-.5)*2*cl;vy[j]=vy[j]*P.damp+P.buoy*b+P.turb*(Pvnoise(px+31,py+tt,pz+7)-.5)*2*cl;vz[j]=vz[j]*P.damp+P.turb*(Pvnoise(px+5,py-tt,pz+53)-.5)*2*cl}
+ {let mu=0;for(let j=0;j<vy.length;j++)mu+=vy[j];mu/=vy.length;for(let j=0;j<vy.length;j++)vy[j]-=mu}
  let D=new Float32Array(mm*m),p=S.p,p2=new Float32Array(mm*m);
  for(let z=1;z<m-1;z++)for(let y=1;y<m-1;y++)for(let x=1;x<m-1;x++){let j=z*mm+y*m+x;D[j]=.5*(vx[j+1]-vx[j-1]-(vy[j+m]-vy[j-m])+vz[j+mm]-vz[j-mm])}
  for(let it=0;it<P.jacobi;it++){for(let z=1;z<m-1;z++)for(let y=1;y<m-1;y++)for(let x=1;x<m-1;x++){let j=z*mm+y*m+x;p2[j]=(p[j+1]+p[j-1]+p[j+m]+p[j-m]+p[j+mm]+p[j-mm]-D[j])/6}p.set(p2)}
@@ -2585,29 +2586,78 @@ function PsteerGradient(S,c){
  // Back-project the camera error. The camera looks along -z from z=n-1.
  let P=PSTEER,n=S.n,nn=n*n,len=n**3,G=new Float32Array(len),g=PgeomLight,ov=g&&PgeomOwner===c.d?g.ov:null;if(!ov||!c.I)return null;
  let ds=55/n,C=c.C,I=c.I,kL=.6*P.steer,kA=.02*P.steer;
+ // Assimilation may only grow or shrink water at the existing cloud surface
+ // (within two voxels of condensate), never along empty camera rays.
+ let near=new Uint8Array(len);for(let i=0;i<len;i++)if(S.qc[i]>0)near[i]=1;
+ for(let pass=0;pass<2;pass++){let nx=near.slice();for(let z=1;z<n-1;z++)for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){let i=z*nn+y*n+x;if(near[i])continue;if(near[i-1]||near[i+1]||near[i-n]||near[i+n]||near[i-nn]||near[i+nn])nx[i]=1}near=nx}
  let T=new Float64Array(nn).fill(1);
  for(let z=n-1;z>=0;z--){let row=z*nn;for(let y=0;y<n;y++){let h=1-(y+.5)/n,qb=P.Q0*Math.exp(-P.QK*h);for(let x=0;x<n;x++){let pix=y*n+x,i=row+pix,tv=T[pix];
-  if(tv>.002&&PWV[pix]>0){let a=Math.max(.02,I[pix*4+3]),ea=M[pix]-I[pix*4+3],qc=S.qc[i],qs=qb*Math.exp(.07*S.th[i]),reach=qc>0?1:Math.exp(-Math.max(qs-S.qt[i],0)/.02),gl=0;
+  if(tv>.35&&PWV[pix]>0&&near[i]){let a=Math.max(.02,I[pix*4+3]),ea=M[pix]-I[pix*4+3],qc=S.qc[i],qs=qb*Math.exp(.07*S.th[i]),reach=qc>0?1:Math.exp(-Math.max(qs-S.qt[i],0)/.02),gl=0;
    for(let ch=0;ch<3;ch++){let Lv=C[ch*4]*(c.SB?c.SB[i]:0)+C[ch*4+1]*c.sv[i]+C[ch*4+2]*(g.GR[i]||0)+C[ch*4+3],cb=I[pix*4+ch]/a;gl+=(PTF[pix*4+ch]-I[pix*4+ch])*(Lv-cb)}
    G[i]=kL*gl*tv*reach+kA*(ea>0?ea*tv*reach:ea*tv*(qc>0?1:0))}
   if(ov[i]>0)T[pix]=tv*Math.exp(-ov[i]*ds)}}}
  return G
 }
-async function Psteer(c,tick,valid,budget=90){
+// Residual-proposed thermals (the residual is never painted in). The camera
+// error only proposes physical events: a warm, moist bubble (thermal) placed
+// at the cloud surface where the photo shows cloud or sunlit relief that the
+// render lacks, or dry-air entrainment where the render has too much. The
+// simulation then grows every proposal into round billows, so new structure
+// is isotropic and looks the same from every side. A step is kept only if no
+// error measure gets worse (global objective, multiscale mean, worst tile).
+function PsteerMeasure(e){
+ let n=N,I=e.I,mean=0,cnt=0,worst=0,tile=Math.max(4,n>>4),tiles=new Map();
+ for(let s of [1,2,4]){let w=n/s|0,se=0,sc=0;
+  for(let Y=0;Y<w;Y++)for(let X=0;X<w;X++){let a=0,b=0,v=0,ab=0;for(let y=Y*s;y<Y*s+s;y++)for(let x=X*s;x<X*s+s;x++){let p=y*n+x;if(PWV[p]<=0)continue;v++;for(let ch=0;ch<3;ch++){a+=I[p*4+ch];b+=PTF[p*4+ch]}ab+=Math.abs(M[p]-I[p*4+3])}
+   if(!v)continue;let d=Math.abs(a-b)/(3*v)+.5*Math.abs(Math.log1p(20*a/(3*v))-Math.log1p(20*b/(3*v)))+.5*ab/v;se+=d;sc++;
+   if(s===1){let k=((Y/tile)|0)*1000+((X/tile)|0),t=tiles.get(k)||[0,0];t[0]+=d;t[1]++;tiles.set(k,t)}}
+  mean+=se/Math.max(1,sc);cnt++}
+ for(let [,t] of tiles)if(t[1]>=tile)worst=Math.max(worst,t[0]/t[1]);
+ return {global:e.loss,mean:mean/cnt,worst}
+}
+function PsteerBetter(a,b){return a.global<b.global-1e-7&&a.mean<=b.mean*1.004+1e-9&&a.worst<=b.worst*1.01+1e-9}
+function PsteerProposals(S,e,rad,k){
+ // Where and which way: the transmittance-weighted sensitivity of the camera
+ // error to cloud water (sign and depth). What: an isotropic thermal there.
+ let n=N,nn=n*n;{let table=PphaseTable(e.sd[2],e.profile),SB=new Float32Array(e.d.length);for(let i=0;i<SB.length;i++){let t=e.ts[i]*PphaseStep,j=t|0;SB[i]=table[j]+(table[j+1]-table[j])*(t-j)}e.SB=SB}
+ let G=PsteerGradient(S,e);if(!G)return [];
+ let add=new Float32Array(nn),sub=new Float32Array(nn),zp=new Float32Array(nn),zm=new Float32Array(nn),r=Math.max(1,Math.round(rad*.7));
+ for(let p=0;p<nn;p++){let sp=0,sm=0,bp=0,bm=0;for(let z=0;z<n;z++){let g=G[z*nn+p];if(g>0){sp+=g;if(g>bp){bp=g;zp[p]=z}}else if(g<0){sm-=g;if(-g>bm){bm=-g;zm[p]=z}}}add[p]=sp;sub[p]=sm}
+ delete e.SB;
+ const blur=a=>{let b=new Float32Array(nn),c=new Float32Array(nn);for(let y=0;y<n;y++){let s=0;for(let x=-r;x<n;x++){if(x+r<n)s+=a[y*n+x+r];if(x-r-1>=0)s-=a[y*n+x-r-1];if(x>=0)b[y*n+x]=s}}for(let x=0;x<n;x++){let s=0;for(let y=-r;y<n;y++){if(y+r<n)s+=b[(y+r)*n+x];if(y-r-1>=0)s-=b[(y-r-1)*n+x];if(y>=0)c[y*n+x]=s}}return c};
+ const pick=(a,zz,sign)=>{let b=blur(a),out=[];for(let t=0;t<k;t++){let best=-1,bv=0;for(let p=0;p<nn;p++)if(b[p]>bv){bv=b[p];best=p}if(best<0||bv<=1e-9)break;let x=best%n,y=best/n|0;
+   out.push({x,y,z:sign>0?zz[best]-rad*.3:zz[best],r:rad,s:sign,w:bv});
+   let R=Math.ceil(rad*2);for(let yy=Math.max(0,y-R);yy<Math.min(n,y+R);yy++)for(let xx=Math.max(0,x-R);xx<Math.min(n,x+R);xx++)b[yy*n+xx]=0}
+  return out};
+ return pick(add,zp,1).concat(pick(sub,zm,-1))
+}
+function PsteerApply(S,props,amp){
+ let n=S.n,nn=n*n,P=PSTEER;
+ for(let o of props){let R=Math.ceil(o.r*1.6);
+  for(let z=Math.max(0,Math.floor(o.z-R));z<=Math.min(n-1,Math.ceil(o.z+R));z++)for(let y=Math.max(0,o.y-R);y<=Math.min(n-1,o.y+R);y++)for(let x=Math.max(0,o.x-R);x<=Math.min(n-1,o.x+R);x++){
+   let d2=((x-o.x)**2+(y-o.y)**2+(z-o.z)**2)/(o.r*o.r);if(d2>2.6)continue;let g=Math.exp(-1.6*d2),i=z*nn+y*n+x,h=1-(y+.5)/n,qs=P.Q0*Math.exp(-P.QK*h);
+   if(o.s>0){S.qt[i]+=amp*P.QC*g+(S.qc[i]>0?0:g*Math.max(0,qs*1.02-S.qt[i]));S.th[i]+=amp*1.2*g}
+   else{S.qt[i]=Math.max(0,S.qt[i]-amp*P.QC*g);S.th[i]-=amp*.6*g}
+   let qc=Math.max(0,S.qt[i]-qs*Math.exp(.07*S.th[i]));S.qc[i]=qc}}
+}
+function PsteerSnap(S){return {qt:S.qt.slice(),th:S.th.slice(),qc:S.qc.slice(),vx:S.vx.slice(),vy:S.vy.slice(),vz:S.vz.slice(),p:S.p.slice(),time:S.time}}
+function PsteerRestore(S,k){S.qt.set(k.qt);S.th.set(k.th);S.qc.set(k.qc);S.vx.set(k.vx);S.vy.set(k.vy);S.vz.set(k.vz);S.p.set(k.p);S.time=k.time}
+async function Psteer(c,tick,valid,budget=120){
  if(!PsetTF())return c;
- let S=PsteerInit(c),q=c.qref||1,best=c,t0=performance.now(),hist=[];
+ let S=PsteerInit(c),q=c.qref||1,t0=performance.now(),hist=[],n=N;
+ const evalS=()=>PphysEval(PsteerDensity(S,q),c.sd,c.profile,c.ambient,c.optical||1,c.local||0);
+ let e=evalS(),cur=PsteerMeasure(e),start=cur,best={...c,...e,form:c.form,lobes:c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,cameraCheck:undefined},bestE=e,amp=1,accepted=0,trials=0;
+ // the seed must not be worse than the fitted cloud it came from
+ let base=PsteerMeasure(c.I&&c.loss!==undefined?c:e);if(!PsteerBetter(cur,base)&&cur.global>c.loss+1e-6){best=c;cur=base;}
+ let scales=[.07,.045,.03,.02].map(f=>Math.max(1.5,n*f));
  for(let it=0;valid()&&(performance.now()-t0)/1000<budget;it++){
-  await tick();
-  let d=PsteerDensity(S,q),e=PphysEval(d,c.sd,c.profile,c.ambient,c.optical||1,c.local||0);
-  // phase-function sun basis for the gradient (same table as the renderer)
-  {let table=PphaseTable(e.sd[2],e.profile),SB=new Float32Array(d.length);for(let i=0;i<d.length;i++){let t=e.ts[i]*PphaseStep,j=t|0;SB[i]=table[j]+(table[j+1]-table[j])*(t-j)}e.SB=SB}
-  hist.push(e.loss);
-  if(e.loss<best.loss){best={...c,...e,form:c.form,lobes:c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,cameraCheck:undefined,steer:{iteration:it,loss:e.loss}};delete best.SB;PphysSend(best,'Physics steered to photo · iteration '+(it+1)+' · error '+(e.loss*100).toFixed(2)+'%')}
-  let G=PsteerGradient(S,e);
-  await tick();if(!valid())break;
-  PsteerPhysics(S,G);PsteerPhysics(S,null);S.iter++
+  await tick();let rad=scales[it%scales.length],props=(PgeomOwner!==bestE.d&&(bestE=evalS()),PsteerProposals(S,bestE,rad,3)),snap=PsteerSnap(S);
+  PsteerApply(S,props,amp);if(it%4===3)PsteerPhysics(S,null);trials++;
+  let f=evalS(),m=PsteerMeasure(f);hist.push(f.loss);
+  if(PsteerBetter(m,cur)){cur=m;bestE=f;accepted++;amp=Math.min(2,amp*1.2);best={...c,...f,form:c.form,lobes:c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,cameraCheck:undefined};PphysSend(best,'Physics steered by thermals · trial '+trials+' · accepted '+accepted+' · error '+(f.loss*100).toFixed(2)+'%')}
+  else{PsteerRestore(S,snap);amp=Math.max(.15,amp*.6)}
  }
- if(best!==c)best.steerHistory=hist;
+ Lpublish(best,'Physics steering finished · trial best '+(Math.min(...hist)*100).toFixed(2)+'% · '+trials+' trials, '+accepted+' accepted in '+((performance.now()-t0)/1000).toFixed(0)+' s · objective '+(start.global*100).toFixed(2)+'% → '+(cur.global*100).toFixed(2)+'% · worst tile '+start.worst.toFixed(3)+' → '+cur.worst.toFixed(3));
  return best
 }
 async function Lfit(pixels,n,options,tick,valid){
