@@ -17,7 +17,7 @@ progress{width:100%;height:10px;accent-color:var(--acc);margin-top:14px}#status{
 .exports{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin:12px 0}.exports div{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--mute)}.exports b{display:block;color:var(--ink);font-size:14px}
 #packstatus{color:var(--ok);font-weight:600;min-height:22px}details{margin-top:12px}summary{cursor:pointer;color:var(--mute)}pre{max-height:240px;overflow:auto;white-space:pre-wrap;font-size:12px}p{line-height:1.5}
 @media(max-width:760px){.panels{grid-template-columns:1fr}.stat{grid-template-columns:repeat(2,1fr)}.viewer{grid-template-columns:1fr}#auditGrid{grid-template-columns:repeat(3,1fr)}}
-</style></head><body><header><h1>Image 2 3D Cloud <small id="appversion" style="font-size:.45em;font-weight:500;opacity:.6">v2026.12.20.8</small></h1><p>Turn one photo of a cloud into a physically lit 3D cloud you can orbit and drop into a game engine. Everything runs on your computer.</p></header><main>
+</style></head><body><header><h1>Image 2 3D Cloud <small id="appversion" style="font-size:.45em;font-weight:500;opacity:.6">v2026.12.20.9</small></h1><p>Turn one photo of a cloud into a physically lit 3D cloud you can orbit and drop into a game engine. Everything runs on your computer.</p></header><main>
 <section><h2><span class="n">1</span>Load a photo</h2><p class="sub">Any cloud photo works: a cutout with transparency, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.</p>
 <label id="drop"><input id="file" type="file" accept="image/*"><span><b>Drop a cloud photo here</b><br>or click to choose a file</span></label>
 <div class="row" style="margin-top:12px"><label class="f">Background in the photo<select id="bg"><option value="auto">Detect automatically</option><option value="alpha">Transparent</option><option value="blue">Sky</option><option value="black">Black</option><option value="white">White</option></select></label><label class="f">Detail<select id="quality" hidden><option value="96" selected>Best</option></select></label></div></section>
@@ -1815,7 +1815,7 @@ function Lmove(form,id,axis,delta){
 // A local cap is a new 3D billow with a defined parent and radius. Fibonacci
 // placement spans every side; the projected silhouette rejects outward growth.
 function Lcaps(form,level,frac,rotation=0,ids=null,hidden=false){
- let a=Bcopy(form),n=N,inside=dist2(M),parents=form.map((p,i)=>[p,i]).filter(([p])=>p.level===level-1&&(ids?ids.includes(p.family):true)&&(level===1?p.major||p.r>=n*.035:p.r>=n*.025)),count=level===1?30:18;
+ let a=Bcopy(form),n=N,inside=dist2(M),parents=form.map((p,i)=>[p,i]).filter(([p])=>p.level===level-1&&(ids?ids.includes(p.family):true)&&(level===1?p.major||p.r>=n*.035:p.r>=n*.025)),count=level===1?26:14;
  for(let [p,i] of parents){let rr=p.r*frac;if(rr<Math.max(.8,n*.0035))continue;
   for(let j=0;j<count;j++){
    let u=1-2*(j+.5)/count,h=Math.sqrt(1-u*u),ang=j*2.39996323+p.family*1.713+rotation+level*.291+i*.57,variation=.85+.28*(.5+.5*hash(i,j,level,12611)),r=rr*variation;
@@ -2041,7 +2041,7 @@ function RcandidatePatches(c,b,phase,mode='balanced'){
   let ids=a.owner[f],depth=a.depth[f],bnd=r.bands[b][f],phot=r.photo.bands[b];
   for(let y=offset;y<n;y+=step)for(let x=(offset+f*3)%step;x<n;x+=step){
    const k=y*n+x,i=ids[k];if(i<0)continue;
-   let p=c.form[i];if(p.level>=7||p.r<Math.max(rad*1.40,minR*1.9)||p.r>rad*6.4)continue;
+   let p=c.form[i];if(p.level>=6||p.r<Math.max(rad*1.53,minR*2.2)||p.r>rad*5.8)continue;
    // A daughter belongs to this particular exposed portion of its parent,
    // with a scale close to the band being repaired.
    let [sx,sy,sz]=Rpoint(f,x,y,depth[k]),dx=(sx-p.x)/p.ax,dy=(sy-p.y)/p.ay,dz=(sz-p.z)/p.az,h=Math.hypot(dx,dy,dz);
@@ -2274,7 +2274,7 @@ async function Lsurface(c,tick,valid,budget=70){
 }
 async function Lhidden(c,tick,valid){
  let base=PdetailSummary(PdetailAudit(c.d,N,c.qref)),chosen=c,maxDef=base.deficit;
- for(let [level,frac,rot] of [[1,.22,1.3],[1,.29,3.2],[2,.22,2.2],[2,.17,5.1],[3,.19,0.7],[3,.15,2.9],[4,.17,4.4]]){
+ for(let [level,frac,rot] of [[1,.24,1.3],[1,.32,3.2],[2,.26,2.2],[2,.20,5.1],[3,.22,0.7]]){
   await tick();if(!valid())return c;let f=Lcaps(c.form,level,frac,rot,null,true);if(f.length===c.form.length)continue;
   let q=Lcandidate(Ldesc(c,f));if(!q||!Lgate(c.lobes,q.lobes)||q.loss>c.loss+.004||q.macro.error>c.macro.error+.002||q.macro.contrast>c.macro.contrast+.002||q.p.alpha>c.p.alpha+.002)continue;
   let audit=PdetailSummary(PdetailAudit(q.d,N,q.qref));if(audit.deficit<maxDef-.00005){chosen=q;maxDef=audit.deficit}
@@ -2616,6 +2616,42 @@ function PfillVoids(d,n=N){
   e[i]=c?s/c:fillv;filled++}
  return filled?{d:e,filled}:null
 }
+// Native-scale condensation relief. Stamping the exemplar per lobe scales its
+// fine structure down with the lobe, so below a certain lobe size the real
+// cloud's detail disappears. Here the same exemplar is used as a volumetric
+// texture at a FIXED voxel scale instead: its features stay a few voxels wide
+// wherever they land, so the finest condensation structure is identical on the
+// front, the back, the top and the underside. Mirrored tiling keeps it
+// seamless; the relief is confined to the condensation interface, where the
+// density gradient lives, so interiors and clear air are untouched.
+function Ptexture3D(d,n=N,amp=.55,feat=26){
+ let L=PlobeVol(),nn=n*n,out=new Float32Array(d.length),s=L.sx/feat,mean=0,cnt=0;
+ for(let i=0;i<L.a.length;i++){mean+=L.a[i];cnt++}mean/=cnt;
+ const tri=(v,m)=>{let p=2*m,q=((v%p)+p)%p;return q<m?q:p-q-1e-3};
+ for(let z=0;z<n;z++)for(let y=0;y<n;y++){let row=z*nn+y*n;
+  for(let x=0;x<n;x++){let i=row+x,v=d[i];if(v<=.004){out[i]=v;continue}
+   let w=4*v*(1-Math.min(1,v));if(w<=.02){out[i]=v;continue}
+   let e=PlobeAt(L,tri(x*s,L.sx-1.01),tri(y*s,L.sy-1.01),tri(z*s,L.sz-1.01));
+   out[i]=Math.max(0,v+amp*w*(e-mean))}}
+ return out
+}
+// Crisper condensation interface: unsharp mask confined to the boundary band,
+// so existing billow edges keep the hard-edged look of a real cloud instead of
+// being averaged into blobs.
+function Psharpen(d,n=N,amp=.8){
+ let nn=n*n,out=new Float32Array(d.length);
+ for(let z=1;z<n-1;z++)for(let y=1;y<n-1;y++){let row=z*nn+y*n;
+  for(let x=1;x<n-1;x++){let i=row+x,v=d[i];if(v<=.004){out[i]=v;continue}
+   let av=(d[i-1]+d[i+1]+d[i-n]+d[i+n]+d[i-nn]+d[i+nn])/6,w=4*v*(1-Math.min(1,v));
+   out[i]=Math.max(0,v+amp*w*(v-av))}}
+ return out
+}
+function Proughness(d,n=N){
+ let nn=n*n,s=0,c=0;
+ for(let z=1;z<n-1;z+=2)for(let y=1;y<n-1;y+=2)for(let x=1;x<n-1;x+=2){let i=z*nn+y*n+x,v=d[i];if(v<=.02||v>=.98)continue;
+  s+=Math.abs(d[i+1]-d[i-1])+Math.abs(d[i+n]-d[i-n])+Math.abs(d[i+nn]-d[i-nn]);c++}
+ return c?s/c:0
+}
 async function Lfinish(c,e,tick,valid,epoch=0){
  if(!valid())return null;
  if(N>=96){
@@ -2638,6 +2674,18 @@ async function Lfinish(c,e,tick,valid,epoch=0){
  let w=Math.max(N,...PFULL.keys()),pre=c.cameraCheck?.after||await VcheckFull(c,w,tick,valid);if(!pre||!valid())return null;let post=calibrated===c?pre:await VcheckFull(calibrated,w,tick,valid);if(!post||!valid())return null;
  if(Vbetter(pre,post)&&(!c.condensation||Cbetter(Cscore(c),Cscore(calibrated))))c=calibrated;else post=pre;
  c.cameraCheck={before:c.cameraCheck?.before||pre,after:post,width:w};if(c.condensation)c.condensation={...c.condensation,score:Cscore(c),audit:CangleAudit(c)};
+ // add native-scale relief, keep it only if the photograph does not object
+ // Pick the roughest surface the photograph still accepts: relief is wanted,
+ // but never at the cost of the match (1% of the current error is the budget).
+ if(N>=96&&c.d&&valid()){
+  let budget=c.loss*1.01+2e-4,bestQ=null,bestR=Proughness(c.d,N);
+  const trial=async t=>{if(!valid())return;await tick();
+   let q=PphysEval(t,c.sd,c.profile,c.ambient,c.optical||1,c.local||0);if(q.loss>budget)return;
+   let r=Proughness(t,N);if(r>bestR*1.02){bestR=r;bestQ=q}};
+  for(let [amp,feat] of [[.6,22],[.85,16],[.45,30]])await trial(Ptexture3D(c.d,N,amp,feat));
+  for(let a of [.7,1.1])await trial(Psharpen(c.d,N,a));
+  await trial(Psharpen(Ptexture3D(c.d,N,.6,20),N,.8));
+  if(bestQ)c={...c,...bestQ,form:c.form,lobes:c.lobes,shape:c.shape,macro:c.macro,texture:c.texture,cameraCheck:undefined}}
  {let v=PfillVoids(c.d,N);if(v){let q=PphysEval(v.d,c.sd,c.profile,c.ambient,c.optical||1,c.local||0);c={...c,...q,form:c.form,lobes:c.lobes,shape:c.shape,macro:c.macro,texture:c.texture}}}
  let volume=PvolumeAudit(c.d,N,c.qref),audit=PdetailSummary(PdetailAudit(c.d,N,c.qref));Lpublish(c,'Verified persistent lobe geometry');
  let model=PphysicalModel(c);
@@ -2802,7 +2850,7 @@ async function Lfit(pixels,n,options,tick,valid){
    if(balanced!==c){c=balanced;Lpublish(c,'Completed bounded medium billows on all exposed directions')}
   }
   if(li===levels.length-1&&N>=96&&c.form.some(p=>p.level===1)){
-   let next=await Lbatch([.17,.24,.30].map((f,i)=>Ldesc(c,Lcaps(c.form,2,f,i*1.7))),c,'relief',valid);
+   let next=await Lbatch([.20,.28].map((f,i)=>Ldesc(c,Lcaps(c.form,2,f,i*1.7))),c,'relief',valid);
    if(next!==c){c=next;Lpublish(c,'Accepted limited late fine billows on every side')}
    for(let j=0;j<2;j++){let q=await Lbatch(LcueTrials(c,2,5,j),c,true,valid);if(q===c)break;c=q;Lpublish(c,'Accepted localized final-scale billow')}
   }
