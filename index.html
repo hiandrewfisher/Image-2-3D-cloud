@@ -17,7 +17,7 @@ progress{width:100%;height:10px;accent-color:var(--acc);margin-top:14px}#status{
 .exports{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin:12px 0}.exports div{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--mute)}.exports b{display:block;color:var(--ink);font-size:14px}
 #packstatus{color:var(--ok);font-weight:600;min-height:22px}details{margin-top:12px}summary{cursor:pointer;color:var(--mute)}pre{max-height:240px;overflow:auto;white-space:pre-wrap;font-size:12px}p{line-height:1.5}
 @media(max-width:760px){.panels{grid-template-columns:1fr}.stat{grid-template-columns:repeat(2,1fr)}.viewer{grid-template-columns:1fr}#auditGrid{grid-template-columns:repeat(3,1fr)}}
-</style></head><body><header><h1>Image 2 3D Cloud <small id="appversion" style="font-size:.45em;font-weight:500;opacity:.6">v2026.12.20.6</small></h1><p>Turn one photo of a cloud into a physically lit 3D cloud you can orbit and drop into a game engine. Everything runs on your computer.</p></header><main>
+</style></head><body><header><h1>Image 2 3D Cloud <small id="appversion" style="font-size:.45em;font-weight:500;opacity:.6">v2026.12.20.7</small></h1><p>Turn one photo of a cloud into a physically lit 3D cloud you can orbit and drop into a game engine. Everything runs on your computer.</p></header><main>
 <section><h2><span class="n">1</span>Load a photo</h2><p class="sub">Any cloud photo works: a cutout with transparency, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.</p>
 <label id="drop"><input id="file" type="file" accept="image/*"><span><b>Drop a cloud photo here</b><br>or click to choose a file</span></label>
 <div class="row" style="margin-top:12px"><label class="f">Background in the photo<select id="bg"><option value="auto">Detect automatically</option><option value="alpha">Transparent</option><option value="blue">Sky</option><option value="black">Black</option><option value="white">White</option></select></label><label class="f">Detail<select id="quality" hidden><option value="96" selected>Best</option></select></label></div></section>
@@ -1266,7 +1266,7 @@ function PphysEval(d,sd,profile=0,ambient=0,optical=1,local=0){
   for(let rev of [false,true]){let tr=new Float64Array(nn);tr.fill(1);
    for(let zz=0;zz<n;zz++){let row=(rev?n-1-zz:zz)*nn;for(let p=0,i=row;p<nn;p++,i++){let h=half[i],t=tr[p];sv[i]+=t*h;tr[p]=t*(h*h)}}
   }
-  for(let i=0;i<len;i++){sv[i]=Math.max(.10,(2*Math.exp(-PKAMB*ph.tu[i])+sv[i])/6);if(ov[i]>0)GR[i]=Math.max(.06,Math.exp(-PKAMB*ph.td[i]))}
+  for(let i=0;i<len;i++){sv[i]=Math.max(.03,(2*Math.exp(-PKAMB*ph.tu[i])+sv[i])/6);if(ov[i]>0)GR[i]=Math.max(.02,Math.exp(-PKAMB*ph.td[i]))}
   PgeomOwner=d;PgeomLight=g={qref,ov,tu:ph.tu,td:ph.td,sv,GR,optical};
  }else ph=PphysFields(g.ov,sd,true,g);
  let {ov,qref,sv,GR,tu,td}=g,ts=local>1?CboundaryShadow(ov,ph.ts,sd,n):ph.ts,SB=new Float32Array(len),table=PphaseTable(sd[2],profile);
@@ -1536,7 +1536,28 @@ function PtoneApply(T,r,g,b){
 function PphysicalModel(cur,n=N){return PphysicalModel0(cur,n)}
 const PnormDensity=new WeakMap();
 function PnormalizeDensity(cur){let item=PnormDensity.get(cur.d);if(item?.qref===cur.qref)return item.d;let d=cur.d.map(v=>v/cur.qref);PnormDensity.set(cur.d,{qref:cur.qref,d});return d}
-function PphysicalModel0(cur,n=N){return {phys:true,n,d:PnormalizeDensity(cur),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,sdiff:cur.sdiff,Cp:cur.renderC||cur.C,bg:cur.renderBG||cur.bg,psun:cur.sd,gain:3.2*n/55*(cur.optical||1),phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0,localProfile:cur.local||0,directSplit:!!cur.renderSplit,air:cur.renderAir||[0,0,0]}}
+// The photograph is ground truth for how dark cloud can get. Its darkest
+// cloud pixels (2nd percentile of linear luminance over the matte) give a
+// floor colour per unit coverage; no rendered cloud pixel, from any view,
+// may fall below it. Deep concavities that the fit never observed cannot
+// therefore render darker than anything the camera actually recorded.
+let PfloorCache=null,PfloorN=0;
+function PphotoFloor(){
+ if(PfloorCache&&PfloorN===N)return PfloorCache;
+ if(!PsetTF())return null;
+ let n=N,L=[],idx=[];
+ // interior of the matte only: antialiased silhouette pixels are part sky and
+ // would pull the floor far below anything the cloud itself shows
+ let src=(typeof M!=='undefined'&&M&&M.length===n*n)?M:PWV;let m=new Uint8Array(n*n);for(let p=0;p<n*n;p++)m[p]=src[p]>.97?1:0;
+ for(let it=0;it<3;it++){let q=m.slice();for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){let p=y*n+x;if(m[p]&&!(m[p-1]&&m[p+1]&&m[p-n]&&m[p+n]))q[p]=0}m=q}
+ for(let p=0;p<n*n;p++){if(!m[p])continue;let l=.2126*PTF[p*4]+.7152*PTF[p*4+1]+.0722*PTF[p*4+2];if(l>1e-5){L.push(l);idx.push(p)}}
+ if(L.length<64)return null;
+ let ord=idx.map((v,i)=>i).sort((a,b)=>L[a]-L[b]),k=Math.max(0,Math.floor(ord.length*.01)),
+     a=[0,0,0],c=0;
+ for(let i=0;i<=k;i++){let p=idx[ord[i]];for(let q=0;q<3;q++)a[q]+=PTF[p*4+q];c++}
+ PfloorCache=a.map(v=>v/Math.max(1,c));PfloorN=n;return PfloorCache
+}
+function PphysicalModel0(cur,n=N){return {floor:PphotoFloor(),phys:true,n,d:PnormalizeDensity(cur),ts:cur.ts,tu:cur.tu,td:cur.td,sv:cur.sv,sdiff:cur.sdiff,Cp:cur.renderC||cur.C,bg:cur.renderBG||cur.bg,psun:cur.sd,gain:3.2*n/55*(cur.optical||1),phaseProfile:cur.profile||0,ambientProfile:cur.ambient||0,localProfile:cur.local||0,directSplit:!!cur.renderSplit,air:cur.renderAir||[0,0,0]}}
 function PsurfaceVerify(cur){let m=PphysicalModel(cur);return PfullVerify(PphysRows(m,0,0,N,0,N,true,true,false),PfullAt(N),m.bg,N).rgb}
 async function PcompleteSurface(cur,tick,valid,epoch=0){
  let volumeBase=PvolumeAudit(cur.d,N,cur.qref),audit=PdetailAudit(cur.d,N,cur.qref),best=cur,bestA=audit,limit=cur.p.rgb+Math.max(.0006,cur.p.rgb*.012),reference;
@@ -2951,6 +2972,7 @@ function PfrontRowsFast(e,w,y0,y1,asFloat,fitFrame){
     tr*=1-a1;if(tr<.002)break
    }
   }
+  if(e.floor&&!basis){let a=1-tr;if(a>1e-5){let f=e.floor;R=Math.max(R,f[0]*a);G=Math.max(G,f[1]*a);B=Math.max(B,f[2]*a)}}
   let i=((y-y0)*w+x)*(basis?5:4);if(basis){out[i]=R;out[i+1]=G;out[i+2]=B;out[i+3]=L;out[i+4]=1-tr}else if(asFloat){out[i]=clamp(R);out[i+1]=clamp(G);out[i+2]=clamp(B);out[i+3]=1-tr}else{out[i]=enc(R);out[i+1]=enc(G);out[i+2]=enc(B);out[i+3]=255}
  }
  return out
@@ -2993,6 +3015,7 @@ function PphysRows(e,az,el,w,y0,y1,asFloat,fitFrame,geometry){
    }
   }
   if(e.tone&&!basis){let a=1-tr;if(a>1e-5){let c=PtoneApply(e.tone,R/a,G/a,B/a);R=c[0]*a;G=c[1]*a;B=c[2]*a}}
+  if(e.floor&&!basis){let a=1-tr;if(a>1e-5){let f=e.floor;R=Math.max(R,f[0]*a);G=Math.max(G,f[1]*a);B=Math.max(B,f[2]*a)}}
   let i=((y-y0)*w+x)*(basis?5:4);if(basis){out[i]=R;out[i+1]=G;out[i+2]=B;out[i+3]=L;out[i+4]=1-tr}else if(asFloat){out[i]=clamp(R);out[i+1]=clamp(G);out[i+2]=clamp(B);out[i+3]=1-tr}else{out[i]=enc(R);out[i+1]=enc(G);out[i+2]=enc(B);out[i+3]=255}
  }
  return out
@@ -3016,7 +3039,7 @@ function PgpuSetup(e){
   void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.-1.,0.,1.);}`));
   gl.attachShader(program,compile(gl.FRAGMENT_SHADER,`#version 300 es
   precision highp float;precision highp int;precision highp sampler3D;
-  uniform sampler3D vol,dtile,dsmooth,sdiffTex;uniform int useDet,useTone,useSolarDiffuse;uniform float tlx[33],tly[33];uniform vec3 tcm[33],tct[33];uniform vec3 dfreq,dwt,dsun;uniform vec3 drot[9];uniform vec4 dpa,dpb;uniform vec2 dps;uniform float n,w,scale,gain;uniform vec3 f,r,u,lo,hi,air;uniform vec4 cR,cG,cB,phase,atten;uniform int shape,split;
+  uniform sampler3D vol,dtile,dsmooth,sdiffTex;uniform vec3 pfloor;uniform int useFloor,useDet,useTone,useSolarDiffuse;uniform float tlx[33],tly[33];uniform vec3 tcm[33],tct[33];uniform vec3 dfreq,dwt,dsun;uniform vec3 drot[9];uniform vec4 dpa,dpb;uniform vec2 dps;uniform float n,w,scale,gain;uniform vec3 f,r,u,lo,hi,air;uniform vec4 cR,cG,cB,phase,atten;uniform int shape,split;
   out vec4 color;
   vec3 toneApply(vec3 c){float l=dot(c,vec3(.2126,.7152,.0722));if(l<=1e-7)return c;int q=0;float t=0.;
    if(l<=tlx[0]){q=0;t=0.;}else if(l>=tlx[32]){q=32;t=0.;}else{for(int k=1;k<=32;k++){if(tlx[k]>l){q=k-1;t=(l-tlx[q])/(tlx[k]-tlx[q]);break;}}}
@@ -3055,7 +3078,8 @@ function PgpuSetup(e){
     if(shape==1){if(d.x<.5)continue;vec3 g=vec3(samp(x+vec3(.7,0,0)).x-samp(x-vec3(.7,0,0)).x,samp(x+vec3(0,.7,0)).x-samp(x-vec3(0,.7,0)).x,samp(x+vec3(0,0,.7)).x-samp(x-vec3(0,0,.7)).x);rgb=vec3(.06+.5*abs(dot(g,f)/max(length(g),1e-7)));tr=0.;break;}
     float m=clamp((n-48.)/144.,0.,1.),k=.12-.09*m,h=clamp((d.x-(.20+.13*m))/(.42-.32*m),0.,1.),v=gain*((1.-k)*h*h*(3.-2.*h)+k*min(d.x,1.5)),a=1.-exp(-v*ds);
     vec4 scatter=phase*exp(-atten*(d.y+shd));float beam=scatter.x;float sdif=useSolarDiffuse==1?texture(sdiffTex,(clamp(x,vec3(0),vec3(n-1.001))+.5)/n).r:0.;vec4 l=vec4(dot(scatter,vec4(1))-(split==1?beam:0.)+sdif,d.z*occ,exp(-.15*d.w),split==1?beam:1.);rgb+=tr*a*(useApp==1?appEval(l,x.y/n):max(vec3(0),vec3(dot(cR,l),dot(cG,l),dot(cB,l))+air));tr*=1.-a;if(tr<.002)break;
-   }if(useTone==1){float ta=1.-tr;if(ta>1e-5)rgb=ta*toneApply(rgb/ta);}color=vec4(clamp(rgb,0.,1.),1.-tr);
+   }if(useTone==1){float ta=1.-tr;if(ta>1e-5)rgb=ta*toneApply(rgb/ta);}
+   if(useFloor==1){float ta=1.-tr;if(ta>1e-5)rgb=max(rgb,pfloor*ta);}color=vec4(clamp(rgb,0.,1.),1.-tr);
   }`));
   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
   let loc=Object.fromEntries(['n','w','scale','gain','f','r','u','lo','hi','cR','cG','cB','phase','atten','shape','split','air'].map(k=>[k,gl.getUniformLocation(program,k)]));
@@ -3075,6 +3099,7 @@ function PgpuSetup(e){
    if(Q){let ps=e.psun,sq=Math.hypot(...ps);gl.uniform3fv(U('dfreq'),Q.freq);gl.uniform3fv(U('dwt'),Q.wt);gl.uniform3fv(U('drot'),PdetRot.flat());
     gl.uniform4fv(U('dpa'),[Q.A,Q.c,Q.sh,Q.ao]);gl.uniform4fv(U('dpb'),[Q.h,Q.b0,Q.b1,Q.bw]);gl.uniform2fv(U('dps'),[Q.s0,Q.s1]);gl.uniform3fv(U('dsun'),[-ps[0]/sq,-ps[1]/sq,-ps[2]/sq]);}
    gl.activeTexture(gl.TEXTURE0);}
+  {let F=e.floor,U0=k=>gl.getUniformLocation(program,k);gl.uniform1i(U0('useFloor'),F?1:0);if(F)gl.uniform3fv(U0('pfloor'),F)}
   {let T=e.tone,U=k=>gl.getUniformLocation(program,k);gl.uniform1i(U('useTone'),T?1:0);if(T){gl.uniform1fv(U('tlx'),T.lx);gl.uniform1fv(U('tly'),T.ly);gl.uniform3fv(U('tcm'),T.cm);gl.uniform3fv(U('tct'),T.ct)}}
   {let A=e.app,U=k=>gl.getUniformLocation(program,k);gl.uniform1i(U('useApp'),A?1:0);if(A){gl.uniform1fv(U('appS'),A.s);gl.uniform4fv(U('appW'),[...A.w[0],...A.w[1],...A.w[2]])}}
   gl.uniform1i(gl.getUniformLocation(program,'vol'),0);gl.uniform1f(loc.n,e.n);gl.uniform1f(loc.gain,e.gain);gl.uniform1i(loc.split,+!!e.directSplit);gl.uniform3fv(loc.air,e.air||[0,0,0]);
@@ -3199,7 +3224,7 @@ function PphysSolve(F,DF,target=null,n=N,bytes=false,brightGain=1,extraAir=false
   for(let i=0;i<K;i++){if(b[i]===0)continue;for(let j=i;j<K;j++)A[i][j]+=w*b[i]*b[j];for(let c=0;c<3;c++)R[c][i]+=w*b[i]*(bytes?lin(target[p*4+c]/255):target[p*4+c])}}
  for(let i=0;i<K;i++){for(let j=0;j<i;j++)A[i][j]=A[j][i];A[i][i]+=1e-6*(1+A[i][i])}
  let X=[0,1,2].map(c=>{let x=new Float64Array(K);if(!flat)x[LK]=R[c][LK]/Math.max(1e-9,A[LK][LK]);for(let it=0;it<300;it++)for(let i=0;i<K;i++){let g=-R[c][i];for(let j=0;j<K;j++)g+=A[i][j]*x[j];let v=x[i]-g/Math.max(1e-12,A[i][i]);x[i]=i<LK?((i===3&&!DF||i===4&&extraAir)?clamp(v,0,.075):Math.max(0,v)):flat?0:v}return x});
- let C=[],bg=[],air=[],sunMax=Math.max(X[0][0],X[1][0],X[2][0]);for(let c=0;c<3;c++){X[c][2]=Math.max(X[c][2],.10*sunMax);X[c][1]=Math.max(X[c][1],.06*sunMax);for(let i=0;i<4;i++)C.push(X[c][i]);air.push(extraAir?X[c][4]:0);bg.push(flat?[0,0,0,0,0,0]:Array.from(X[c].slice(LK)))}
+ let C=[],bg=[],air=[],sunMax=Math.max(X[0][0],X[1][0],X[2][0]);for(let c=0;c<3;c++){X[c][2]=Math.max(X[c][2],.04*sunMax);X[c][1]=Math.max(X[c][1],.02*sunMax);for(let i=0;i<4;i++)C.push(X[c][i]);air.push(extraAir?X[c][4]:0);bg.push(flat?[0,0,0,0,0,0]:Array.from(X[c].slice(LK)))}
  let I=new Float32Array(np*4),se=0,wn=0,eg=0,en=0;
  for(let p=0;p<np;p++){let x=p%n,y=p/n|0,al=F[p*4+3],pl=Ppoly((x+.5)/n-.5,(y+.5)/n-.5);for(let c=0;c<3;c++){let v=C[c*4]*F[p*4]+C[c*4+1]*F[p*4+1]+C[c*4+2]*F[p*4+2]+C[c*4+3]*(DF?DF[p*4]:al)+air[c]*al,bv=0;for(let k=0;k<6;k++)bv+=bg[c][k]*pl[k];I[p*4+c]=clamp(v+(1-al)*bv);if(importance.valid[p]){se+=(I[p*4+c]-(bytes?lin(target[p*4+c]/255):target[p*4+c]))**2;wn++}}I[p*4+3]=al}
  let rgb=Math.sqrt(se/Math.max(1,wn)),focus=Pobjective(I,target,n,bytes);return {C,bg,air,I,rgb,edge:focus.edge,focus,loss:focus.objective}
