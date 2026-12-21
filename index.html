@@ -17,7 +17,7 @@ progress{width:100%;height:10px;accent-color:var(--acc);margin-top:14px}#status{
 .exports{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin:12px 0}.exports div{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--mute)}.exports b{display:block;color:var(--ink);font-size:14px}
 #packstatus{color:var(--ok);font-weight:600;min-height:22px}details{margin-top:12px}summary{cursor:pointer;color:var(--mute)}pre{max-height:240px;overflow:auto;white-space:pre-wrap;font-size:12px}p{line-height:1.5}
 @media(max-width:760px){.panels{grid-template-columns:1fr}.stat{grid-template-columns:repeat(2,1fr)}.viewer{grid-template-columns:1fr}#auditGrid{grid-template-columns:repeat(3,1fr)}}
-</style></head><body><header><h1>Image 2 3D Cloud <small id="appversion" style="font-size:.45em;font-weight:500;opacity:.6">v2026.12.20.7</small></h1><p>Turn one photo of a cloud into a physically lit 3D cloud you can orbit and drop into a game engine. Everything runs on your computer.</p></header><main>
+</style></head><body><header><h1>Image 2 3D Cloud <small id="appversion" style="font-size:.45em;font-weight:500;opacity:.6">v2026.12.20.8</small></h1><p>Turn one photo of a cloud into a physically lit 3D cloud you can orbit and drop into a game engine. Everything runs on your computer.</p></header><main>
 <section><h2><span class="n">1</span>Load a photo</h2><p class="sub">Any cloud photo works: a cutout with transparency, a cloud on white, or a cloud in open sky. The whole frame is used; nothing is cropped.</p>
 <label id="drop"><input id="file" type="file" accept="image/*"><span><b>Drop a cloud photo here</b><br>or click to choose a file</span></label>
 <div class="row" style="margin-top:12px"><label class="f">Background in the photo<select id="bg"><option value="auto">Detect automatically</option><option value="alpha">Transparent</option><option value="blue">Sky</option><option value="black">Black</option><option value="white">White</option></select></label><label class="f">Detail<select id="quality" hidden><option value="96" selected>Best</option></select></label></div></section>
@@ -1795,7 +1795,7 @@ function PlobeAt(L,x,y,z){if(x<0||y<0||z<0||x>L.sx-1.001||y>L.sy-1.001||z>L.sz-1
 function Lfield(form,n=N){
  let d=new Float32Array(n**3),nn=n*n,LB=PlobeVol();
  for(let k=0;k<form.length;k++){let p=form[k];
-  if(p.r>=2.2){let th=(hash(k,p.family|0,p.level|0,4421)+1)*Math.PI,cs=Math.cos(th),sn=Math.sin(th),s=LB.half/(p.r*1.18),R=p.r*1.25,
+  if(p.r>=1.8){let th=(hash(k,p.family|0,p.level|0,4421)+1)*Math.PI,cs=Math.cos(th),sn=Math.sin(th),s=LB.half/(p.r*1.18),R=p.r*1.25,
     hx=R*p.ax*1.05,hy=R*p.ay*1.05,hz=R*p.az*1.05,x0=Math.max(0,Math.floor(p.x-hx)),x1=Math.min(n-1,Math.ceil(p.x+hx)),y0=Math.max(0,Math.floor(p.y-hy)),y1=Math.min(n-1,Math.ceil(p.y+hy)),z0=Math.max(0,Math.floor(p.z-hz)),z1=Math.min(n-1,Math.ceil(p.z+hz));
    for(let z=z0;z<=z1;z++)for(let y=y0;y<=y1;y++){let row=z*nn+y*n;for(let x=x0;x<=x1;x++){let dx=(x-p.x)/p.ax,dy=(y-p.y)/p.ay,dz=(z-p.z)/p.az,u=(cs*dx-sn*dz)*s+LB.cx,v=dy*s+LB.cy,w=(sn*dx+cs*dz)*s+LB.cz,val=PlobeAt(LB,u,v,w),q=Math.sqrt(dx*dx+dy*dy+dz*dz)/p.r,sw=Math.max(.9,n*(p.level===0?.012:p.level===1?.009:.006),p.r*(p.level===0?.095:.14))/p.r,base=clamp(.5+(1-q)/(2*sw)),bump=clamp((val-.06)/.3),t=Math.max(base,bump);if(t<=0)continue;let den=p.rho*t*t*(3-2*t);if(den>d[row+x])d[row+x]=den}}
    continue}
@@ -1815,8 +1815,8 @@ function Lmove(form,id,axis,delta){
 // A local cap is a new 3D billow with a defined parent and radius. Fibonacci
 // placement spans every side; the projected silhouette rejects outward growth.
 function Lcaps(form,level,frac,rotation=0,ids=null,hidden=false){
- let a=Bcopy(form),n=N,inside=dist2(M),parents=form.map((p,i)=>[p,i]).filter(([p])=>p.level===level-1&&(ids?ids.includes(p.family):true)&&(level===1?p.major||p.r>=n*.035:p.r>=n*.025)),count=level===1?26:14;
- for(let [p,i] of parents){let rr=p.r*frac;if(rr<Math.max(.9,n*.0048))continue;
+ let a=Bcopy(form),n=N,inside=dist2(M),parents=form.map((p,i)=>[p,i]).filter(([p])=>p.level===level-1&&(ids?ids.includes(p.family):true)&&(level===1?p.major||p.r>=n*.035:p.r>=n*.025)),count=level===1?30:18;
+ for(let [p,i] of parents){let rr=p.r*frac;if(rr<Math.max(.8,n*.0035))continue;
   for(let j=0;j<count;j++){
    let u=1-2*(j+.5)/count,h=Math.sqrt(1-u*u),ang=j*2.39996323+p.family*1.713+rotation+level*.291+i*.57,variation=.85+.28*(.5+.5*hash(i,j,level,12611)),r=rr*variation;
    let t=Math.max(.62,1+(level===1?.12:.075)-r/p.r)+.025*Math.sin(j*1.9+i),x=p.x+t*p.r*p.ax*Math.cos(ang)*h,y=p.y+t*p.r*p.ay*Math.sin(ang)*h,z=p.z+t*p.r*p.az*u;
@@ -2041,7 +2041,7 @@ function RcandidatePatches(c,b,phase,mode='balanced'){
   let ids=a.owner[f],depth=a.depth[f],bnd=r.bands[b][f],phot=r.photo.bands[b];
   for(let y=offset;y<n;y+=step)for(let x=(offset+f*3)%step;x<n;x+=step){
    const k=y*n+x,i=ids[k];if(i<0)continue;
-   let p=c.form[i];if(p.level>=6||p.r<Math.max(rad*1.53,minR*2.2)||p.r>rad*5.8)continue;
+   let p=c.form[i];if(p.level>=7||p.r<Math.max(rad*1.40,minR*1.9)||p.r>rad*6.4)continue;
    // A daughter belongs to this particular exposed portion of its parent,
    // with a scale close to the band being repaired.
    let [sx,sy,sz]=Rpoint(f,x,y,depth[k]),dx=(sx-p.x)/p.ax,dy=(sy-p.y)/p.ay,dz=(sz-p.z)/p.az,h=Math.hypot(dx,dy,dz);
@@ -2274,7 +2274,7 @@ async function Lsurface(c,tick,valid,budget=70){
 }
 async function Lhidden(c,tick,valid){
  let base=PdetailSummary(PdetailAudit(c.d,N,c.qref)),chosen=c,maxDef=base.deficit;
- for(let [level,frac,rot] of [[1,.24,1.3],[1,.32,3.2],[2,.26,2.2],[2,.20,5.1],[3,.22,0.7]]){
+ for(let [level,frac,rot] of [[1,.22,1.3],[1,.29,3.2],[2,.22,2.2],[2,.17,5.1],[3,.19,0.7],[3,.15,2.9],[4,.17,4.4]]){
   await tick();if(!valid())return c;let f=Lcaps(c.form,level,frac,rot,null,true);if(f.length===c.form.length)continue;
   let q=Lcandidate(Ldesc(c,f));if(!q||!Lgate(c.lobes,q.lobes)||q.loss>c.loss+.004||q.macro.error>c.macro.error+.002||q.macro.contrast>c.macro.contrast+.002||q.p.alpha>c.p.alpha+.002)continue;
   let audit=PdetailSummary(PdetailAudit(q.d,N,q.qref));if(audit.deficit<maxDef-.00005){chosen=q;maxDef=audit.deficit}
@@ -2802,7 +2802,7 @@ async function Lfit(pixels,n,options,tick,valid){
    if(balanced!==c){c=balanced;Lpublish(c,'Completed bounded medium billows on all exposed directions')}
   }
   if(li===levels.length-1&&N>=96&&c.form.some(p=>p.level===1)){
-   let next=await Lbatch([.20,.28].map((f,i)=>Ldesc(c,Lcaps(c.form,2,f,i*1.7))),c,'relief',valid);
+   let next=await Lbatch([.17,.24,.30].map((f,i)=>Ldesc(c,Lcaps(c.form,2,f,i*1.7))),c,'relief',valid);
    if(next!==c){c=next;Lpublish(c,'Accepted limited late fine billows on every side')}
    for(let j=0;j<2;j++){let q=await Lbatch(LcueTrials(c,2,5,j),c,true,valid);if(q===c)break;c=q;Lpublish(c,'Accepted localized final-scale billow')}
   }
